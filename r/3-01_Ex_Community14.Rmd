@@ -1,0 +1,103 @@
+---
+title: "MultiLayer"
+author: "Taikihara"
+date: "2024/8/29"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(dplyr)
+library(igraph)
+library(tidygraph)
+library(ggraph)
+library(clusterProfiler)
+library(org.Hs.eg.db)
+```
+
+```{r include=FALSE}
+load("data/epi_gene_Zhang2024.rda")              # Zhang2024_filtered
+load("data/ex_network_graph_dilayer_list.rda")   # ex_nw_g_di_list
+load("data/focused_community_gene_df.rda")       # focused_community_gene_df
+```
+
+```{r}
+zhang_epilepsy_genes = unique(Zhang2024_filtered %>% dplyr::filter(class == "Epilepsy genes") %>% pull(gene))
+zhang_neurodevelopment_genes = unique(Zhang2024_filtered %>% dplyr::filter(class == "Neurodevelopment-associated epilepsy genes") %>% pull(gene))
+zhang_epilepsy_related_genes = unique(Zhang2024_filtered %>% dplyr::filter(class == "Epilepsy-related genes") %>% pull(gene))
+zhang_potential_epilepsy_genes = unique(Zhang2024_filtered %>% dplyr::filter(class == "Potential epilepsy-associated genes") %>% pull(gene))
+
+genes_c14 <- focused_community_gene_df %>%
+  dplyr::filter(community == 14, network == "StringPPI-Ex.sharedGRN-union") %>%
+  pull(gene)
+genes_c14
+```
+
+# Community 14 network
+```{r}
+network1 <- ex_nw_g_di_list[["StringPPI-Ex.sharedGRN"]][[1]]  # PPI
+network2 <- ex_nw_g_di_list[["StringPPI-Ex.sharedGRN"]][[2]]  # GRN
+subgraph1 <- induced_subgraph(network1, V(network1)$name %in% genes_c14)
+subgraph2 <- induced_subgraph(network2, V(network2)$name %in% genes_c14)
+combined_graph <- subgraph1 %u% subgraph2
+
+edge_key <- function(g) {
+  e <- igraph::as_data_frame(g, what = "edges")
+  paste(pmin(e$from, e$to), pmax(e$from, e$to), sep = "_")
+}
+key_combined <- edge_key(combined_graph)
+E(combined_graph)$edge_color <- dplyr::case_when(
+  key_combined %in% edge_key(subgraph1) & key_combined %in% edge_key(subgraph2) ~ "both",
+  key_combined %in% edge_key(subgraph1) ~ "PPI",
+  key_combined %in% edge_key(subgraph2) ~ "GRN",
+  TRUE ~ "other"
+)
+
+g <- as_tbl_graph(combined_graph) %>%
+  activate(nodes) %>%
+  mutate(
+    plot_category = ifelse(name %in% c(zhang_epilepsy_genes, zhang_neurodevelopment_genes, zhang_epilepsy_related_genes), "Known", "Other"),
+    special_border = ifelse(name %in% c("AP2S1", "AP1M1", "ITSN1"), "highlight", "none")
+  )
+
+# circle layout, labels pushed outward
+layout_data <- create_layout(g, layout = "circle")
+radius <- sqrt(layout_data$x^2 + layout_data$y^2)
+nudge <- 0.15
+layout_data$nudge_x <- (layout_data$x / radius) * nudge
+layout_data$nudge_y <- (layout_data$y / radius) * nudge
+
+saveRDS(g, "output/fig/Ex_com14_tbl_graph.rds")
+saveRDS(layout_data, "output/fig/Ex_com14_layout_data.rds")
+```
+
+# GO enrichment (top 3 terms per ontology)
+```{r}
+gene_df <- bitr(genes_c14, fromType = "SYMBOL", toType = "ENTREZID", OrgDb = org.Hs.eg.db)
+
+ego <- enrichGO(gene = gene_df$ENTREZID,
+                OrgDb = org.Hs.eg.db,
+                keyType = "ENTREZID",
+                ont = "ALL",
+                pAdjustMethod = "BH",
+                pvalueCutoff = 0.05,
+                qvalueCutoff = 0.2,
+                readable = TRUE)
+
+ego_top <- as.data.frame(ego) %>%
+  mutate(ONTOLOGY = factor(ONTOLOGY, levels = c("CC", "MF", "BP"))) %>%
+  group_by(ONTOLOGY) %>%
+  dplyr::arrange(p.adjust, .by_group = TRUE) %>%
+  slice_head(n = 3) %>%
+  ungroup() %>%
+  mutate(
+    GeneRatio = Count / as.numeric(sub("/.*", "", BgRatio)),
+    logp = -log10(p.adjust),
+    Term = paste0(stringr::str_trunc(Description, 44), " (", ONTOLOGY, ")")
+  ) %>%
+  dplyr::arrange(ONTOLOGY, GeneRatio) %>%
+  mutate(Term = factor(Term, levels = Term))
+
+ego_top
+saveRDS(ego_top, "output/fig/ex_c14_go_dotplot_top3.rds")
+```

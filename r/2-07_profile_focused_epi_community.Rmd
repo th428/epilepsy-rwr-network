@@ -1,0 +1,86 @@
+---
+title: "MultiLayer"
+author: "Taikihara"
+date: "2024/8/29"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(dplyr)
+library(igraph)
+library(ggplot2)
+```
+
+```{r include=FALSE}
+load("data/epi_gene_Zhang2024.rda")              # Zhang2024_filtered
+load("data/in_network_graph_dilayer_list.rda")   # in_nw_g_di_list
+load("data/ex_network_graph_dilayer_list.rda")   # ex_nw_g_di_list
+load("data/focused_community_gene_df.rda")       # focused_community_gene_df
+```
+
+# Proportion of known epilepsy-associated genes (all network genes vs epilepsy-enriched communities)
+```{r fig.width = 8, fig.height=6}
+zhang_potential_epilepsy_genes = unique(Zhang2024_filtered %>% dplyr::filter(class == "Potential epilepsy-associated genes") %>% pull(gene))
+zhang_nonpotential_epilepsy_genes = unique(Zhang2024_filtered %>% dplyr::filter(class != "Potential epilepsy-associated genes") %>% pull(gene))
+
+all_nodes_df <- function(layers, network) {
+  data.frame(gene = unique(unlist(lapply(layers, function(g) V(g)$name))), type = "All", network = network)
+}
+community_df <- function(focused, network) {
+  focused_community_gene_df %>%
+    dplyr::filter(focused_community == focused) %>%
+    distinct(gene) %>%
+    mutate(type = "Communities", network = network)
+}
+
+plot_summary <- bind_rows(
+  all_nodes_df(ex_nw_g_di_list[["StringPPI-Ex.sharedGRN"]], "Ex"),
+  all_nodes_df(in_nw_g_di_list[["StringPPI-In.sharedGRN"]], "In"),
+  community_df("ex_nw", "Ex"),
+  community_df("in_nw", "In")
+) %>%
+  mutate(zhang_cat = case_when(gene %in% zhang_nonpotential_epilepsy_genes ~ "zhang_nonpotential",
+                               gene %in% zhang_potential_epilepsy_genes ~ "zhang_potential",
+                               TRUE ~ "Other")) %>%
+  group_by(network, type, zhang_cat) %>%
+  summarise(n = n(), .groups = "drop") %>%
+  group_by(network, type) %>%
+  mutate(fraction = n / sum(n)) %>%
+  ungroup() %>%
+  mutate(
+    # stacking order
+    zhang_cat = factor(zhang_cat, levels = c("Other", "zhang_potential", "zhang_nonpotential")),
+    fill_color = case_when(network == "Ex" ~ "#0072B2", network == "In" ~ "#E69F00"),
+    alpha_val = case_when(zhang_cat == "zhang_nonpotential" ~ 1,
+                          zhang_cat == "zhang_potential" ~ 0.3,
+                          TRUE ~ 0)
+  )
+
+epilepsy_proportion_plot <- ggplot(plot_summary, aes(x = type, y = fraction, fill = interaction(fill_color, zhang_cat), alpha = alpha_val)) +
+  geom_col(width = 0.7, position = "stack", color = "black") +
+  geom_text(aes(label = n, group = zhang_cat), position = position_stack(vjust = 0.5),
+            color = "black", alpha = 1, size = 4) +
+  facet_wrap(~ network, labeller = as_labeller(c(Ex = "PPI + Exc.Consensus GRN", In = "PPI + Inh.Consensus GRN"))) +
+  scale_y_continuous(labels = scales::percent_format(accuracy = 1), expand = c(0, 0)) +
+  scale_fill_manual(
+    values = c("#0072B2.Other" = "white",
+               "#0072B2.zhang_potential" = "#0072B2",
+               "#0072B2.zhang_nonpotential" = "#0072B2",
+               "#E69F00.Other" = "white",
+               "#E69F00.zhang_potential" = "#E69F00",
+               "#E69F00.zhang_nonpotential" = "#E69F00"),
+    guide = "none"
+  ) +
+  scale_alpha_identity(guide = "legend",
+                       labels = c(`1` = "Known", `0.3` = "Potential", `0` = "Other"),
+                       breaks = c(1, 0.3, 0)) +
+  labs(x = NULL, y = "Proportion", alpha = "Epilepsy-associated genes") +
+  theme_classic(base_size = 15) +
+  theme(legend.position = "top", strip.text.x = element_text(size = 15))
+
+plot_summary
+epilepsy_proportion_plot
+
+saveRDS(epilepsy_proportion_plot, file = "output/fig/epilepsy_gene_proportion.rds")
+```

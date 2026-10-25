@@ -1,0 +1,287 @@
+---
+title: "MultiLayer"
+author: "Taikihara"
+date: "2024/8/29"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(dplyr)
+library(tidyr)
+library(igraph)
+library(umap)
+library(ggplot2)
+library(patchwork)
+library(purrr)
+library(tibble)
+library(colorspace)
+```
+
+```{r include=FALSE}
+load("data/epi_gene_Zhang2024.rda")                               # Zhang2024_filtered
+load("data/network_graph_monolayer_list.rda")                     # nw_g_mono_list
+load("data/rwrm_cutoff_epinw_cohortseed_res_metadata.rda")        # df_rwrm_co_meta
+load("data/rwrm_cutoff_epinw_cohortseed_res_data.rda")            # df_rwrm_co_data
+load("data/epi_cohort_cutoff_seed_list.rda")                      # co_epi_seed_lists
+load("data/rwrm_epinw_cutoff_randomseed_co001_rs_cum_or_res.rda") # co001_rs_cum_or_res
+```
+
+# Supplementary Fig. S3: consensus vs individual GRNs
+```{r}
+zhang_epilepsy_genes = unique(Zhang2024_filtered %>% dplyr::filter(class == "Epilepsy genes") %>% pull(gene))
+zhang_neurodevelopment_genes = unique(Zhang2024_filtered %>% dplyr::filter(class == "Neurodevelopment-associated epilepsy genes") %>% pull(gene))
+zhang_epilepsy_related_genes = unique(Zhang2024_filtered %>% dplyr::filter(class == "Epilepsy-related genes") %>% pull(gene))
+zhang_nonpotential_epilepsy_genes = unique(Zhang2024_filtered %>% dplyr::filter(class != "Potential epilepsy-associated genes") %>% pull(gene))
+
+all_genes_in_StringPPI <- V(nw_g_mono_list[["StringPPI"]])$name %>% unique()
+
+excitatory_network <- c("L2.3.ITGRN","L4.ITGRN","L5.6.NPGRN","L5.ETGRN","L5.ITGRN","L6.CTGRN","L6.IT.Car3GRN","L6.ITGRN","L6bGRN")
+inhibitory_network <- c("ChandelierGRN","Lamp5.Lhx6GRN","Lamp5GRN","Pax6GRN","PvalbGRN","SncgGRN","SstGRN","VipGRN")
+glia_network <- c("AstGRN","EndGRN","ImmuneGRN","MicGRN","OliGRN","OPCGRN","VLMCGRN")
+
+add_category <- function(df) {
+  df %>%
+    mutate(category = case_when(
+      network_name == "StringPPI" ~ "StringPPI",
+      network_name %in% paste0("StringPPI-", excitatory_network) ~ "Excitatory",
+      network_name %in% paste0("StringPPI-", inhibitory_network) ~ "Inhibitory",
+      network_name %in% paste0("StringPPI-", glia_network) ~ "Non-neuronal"
+    ))
+}
+
+variant_labels <- c("damaging_missense" = "damaging missense", "ptv" = "ptv")
+
+default_colors <- c("#CC79A7", "#0072B2", "#E69F00", "#009E73")
+category_colors <- c(
+  "Excitatory" = lighten(default_colors[2], amount = 0.8),
+  "Inhibitory" = lighten(default_colors[3], amount = 0.8),
+  "Inh.Consensus" = default_colors[3],
+  "Exc.Consensus" = default_colors[2],
+  "Non-neuronal" = default_colors[4]
+)
+```
+
+## Ranked genes (cell type-specific GRNs + consensus GRNs)
+```{r}
+filtered_rwrm_meta <- df_rwrm_co_meta %>%
+  dplyr::filter(network1 == "StringPPI", seed_cutoff == 0.010)
+
+ranked_data <- df_rwrm_co_data %>%
+  dplyr::select(gene, all_of(filtered_rwrm_meta$data_col)) %>%
+  pivot_longer(-gene, names_to = "column", values_to = "score") %>%
+  drop_na() %>%
+  dplyr::filter(gene %in% all_genes_in_StringPPI) %>%
+  left_join(filtered_rwrm_meta %>% dplyr::select(data_col, variant, network_name),
+            by = c("column" = "data_col")) %>%
+  add_category() %>%
+  group_by(column, variant) %>%
+  dplyr::filter(
+    !(
+      (variant == "damaging_missense" & gene %in% names(co_epi_seed_lists[["Seed_0.01_WES_damaging_missense_logP"]])) |
+      (variant == "ptv" & gene %in% names(co_epi_seed_lists[["Seed_0.01_WES_ptv_logP"]]))
+    )
+  ) %>%
+  mutate(rank = rank(-score, ties.method = "first")) %>%
+  ungroup()
+
+# consensus GRNs (observed seeds) from 1-08
+all_rank_data <- list.files("data/co001_rs_ranked_chunks", full.names = TRUE, pattern = "\\.rds$") %>%
+  map(readRDS) %>%
+  bind_rows()
+
+ranked_data <- ranked_data %>%
+  rbind(all_rank_data %>%
+          dplyr::filter(shuffle == FALSE, network_name != "StringPPI") %>%
+          dplyr::select(all_of(colnames(ranked_data)))) %>%
+  dplyr::mutate(category = case_when(category == "In.shared" ~ "Inh.Consensus",
+                                     category == "Ex.shared" ~ "Exc.Consensus",
+                                     TRUE ~ category))
+```
+
+## S3a UMAP
+```{r fig.width = 6, fig.height=4}
+score_mat <- ranked_data %>%
+  dplyr::filter(category != "StringPPI") %>%
+  dplyr::select(column, gene, score) %>%
+  tidyr::pivot_wider(names_from = gene, values_from = score) %>%
+  column_to_rownames("column")
+score_mat <- score_mat[, colSums(is.na(score_mat)) == 0]
+
+column_category <- ranked_data %>%
+  dplyr::select(column, category, variant) %>%
+  distinct()
+
+set.seed(123)
+umap_result <- umap(as.matrix(score_mat))
+umap_df <- as.data.frame(umap_result$layout)
+umap_df$column <- rownames(score_mat)
+umap_df <- umap_df %>%
+  left_join(column_category, by = "column") %>%
+  mutate(category = factor(category, levels = c("Exc.Consensus","Excitatory","Inh.Consensus","Inhibitory","Non-neuronal")))
+
+p_s3a <- ggplot(umap_df, aes(x = V1, y = V2, color = category, shape = variant)) +
+  geom_point(size = 3, alpha = 0.8) +
+  scale_color_manual(values = category_colors) +
+  scale_shape_discrete(labels = variant_labels) +
+  labs(x = "UMAP 1", y = "UMAP 2", title = "") +
+  theme_classic(base_size = 14)
+
+p_s3a
+ggsave("output/fig/figS3a_umap.png", p_s3a, width = 6, height = 4, dpi = 300, bg = "white")
+```
+
+## S3b Cumulative distribution of known genes
+```{r fig.width = 8, fig.height=8}
+category_variant_colors <- c(
+  "Excitatory.ptv" = lighten(default_colors[2], amount = 0.5),
+  "Excitatory.damaging_missense" = lighten(default_colors[2], amount = 0.8),
+  "Exc.Consensus.ptv" = darken(default_colors[2], amount = 0.3),
+  "Exc.Consensus.damaging_missense" = default_colors[2],
+  "Inhibitory.ptv" = lighten(default_colors[3], amount = 0.5),
+  "Inhibitory.damaging_missense" = lighten(default_colors[3], amount = 0.8),
+  "Inh.Consensus.ptv" = darken(default_colors[3], amount = 0.3),
+  "Inh.Consensus.damaging_missense" = default_colors[3]
+)
+variant_linetypes <- c("ptv" = "twodash", "damaging_missense" = "solid")
+
+plot_df <- ranked_data %>%
+  dplyr::filter(gene %in% zhang_nonpotential_epilepsy_genes,
+         category %in% c("Excitatory", "Exc.Consensus", "Inhibitory", "Inh.Consensus"))
+
+# max rank per variant for normalization
+max_ranks <- plot_df %>%
+  group_by(variant) %>%
+  summarise(max_rank = max(rank), .groups = "drop")
+
+plot_df <- plot_df %>%
+  left_join(max_ranks, by = "variant") %>%
+  group_by(category, column, variant) %>%
+  dplyr::arrange(rank) %>%
+  mutate(cumulative_count = row_number(),
+         rank_percent = 100 * rank / max_rank) %>%
+  ungroup()
+
+cum_plot <- function(raw_cat, shared_cat, title) {
+  labels <- setNames(c(raw_cat, raw_cat, shared_cat, shared_cat),
+                     paste0(c(raw_cat, raw_cat, shared_cat, shared_cat), c(".ptv", ".damaging_missense")))
+  ggplot() +
+    geom_step(data = plot_df %>% dplyr::filter(category == raw_cat),
+              aes(x = rank_percent, y = cumulative_count,
+                  color = interaction(category, variant), linetype = variant,
+                  group = interaction(column, variant)),
+              size = 1, alpha = 0.5) +
+    geom_step(data = plot_df %>% dplyr::filter(category == shared_cat),
+              aes(x = rank_percent, y = cumulative_count,
+                  color = interaction(category, variant), linetype = variant,
+                  group = interaction(column, variant)),
+              size = 1.2, alpha = 0.91) +
+    scale_color_manual(values = category_variant_colors, labels = labels) +
+    scale_linetype_manual(values = variant_linetypes, labels = variant_labels) +
+    labs(title = title,
+         x = "Cumulative Top % of ranked genes",
+         y = "Cumulative Genes Count",
+         color = "Category",
+         linetype = "Variant") +
+    scale_x_continuous(limits = c(0, 15), breaks = seq(0, 15, 5)) +
+    ylim(0, 400) +
+    theme_classic(base_size = 15) +
+    theme(plot.title = element_text(hjust = 0.5), legend.position = "right")
+}
+
+p_s3b <- cum_plot("Excitatory", "Exc.Consensus", "Excitatory neuron GRN") /
+  cum_plot("Inhibitory", "Inh.Consensus", "Inhibitory neuron GRN") +
+  plot_annotation(title = "All epilepsy-associated genes",
+                  theme = theme(plot.title = element_text(hjust = 0.5, size = 20)))
+
+p_s3b
+ggsave("output/fig/figS3b_cumulative.png", p_s3b, width = 8, height = 8, dpi = 300, bg = "white")
+```
+
+## S3c Odds ratio forest plot (top 5% and 10%)
+```{r fig.width = 11, fig.height=10}
+calculate_odds_ratio <- function(data, all_genes, target_genes, class_label, range_label) {
+  top_target_count <- sum(data$gene %in% target_genes)
+  top_non_target_count <- nrow(data) - top_target_count
+  total_target_count <- sum(all_genes %in% target_genes)
+  total_non_target_count <- length(all_genes) - total_target_count
+  contingency_table <- matrix(c(top_target_count, top_non_target_count,
+                                total_target_count - top_target_count,
+                                total_non_target_count - top_non_target_count),
+                              nrow = 2)
+  or_result <- fisher.test(contingency_table)
+  data.frame(column = unique(data$column), class_label = class_label, range_label = range_label,
+             odds_ratio = or_result$estimate, conf_low = or_result$conf.int[1],
+             conf_high = or_result$conf.int[2], p_value = or_result$p.value)
+}
+
+# individual GRNs
+or_celltype <- ranked_data %>%
+  dplyr::filter(category %in% c("Excitatory", "Inhibitory")) %>%
+  group_by(column) %>%
+  group_split() %>%
+  lapply(function(data) {
+    bind_rows(lapply(c(5, 10), function(k) {
+      calculate_odds_ratio(data %>% dplyr::filter(rank %in% 1:ceiling(nrow(data) * k / 100)),
+                           all_genes_in_StringPPI, zhang_nonpotential_epilepsy_genes,
+                           "All epilepsy-associated genes", paste0("0-", k, "%"))
+    }))
+  }) %>%
+  bind_rows() %>%
+  left_join(filtered_rwrm_meta %>% dplyr::select(data_col, variant, network_name), by = c("column" = "data_col")) %>%
+  add_category()
+
+# consensus GRNs (from 1-08)
+or_consensus <- co001_rs_cum_or_res %>%
+  dplyr::filter(shuffle == FALSE,
+         network_name != "StringPPI",
+         class_label == "NonPotential-Epilepsy genes",
+         range_label %in% c("0-5%", "0-10%")) %>%
+  mutate(class_label = "All epilepsy-associated genes",
+         range_label = as.character(range_label),
+         network_name = as.character(network_name),
+         category = ifelse(category == "In.shared", "Inh.Consensus", "Exc.Consensus")) %>%
+  dplyr::select(colnames(or_celltype))
+
+plot_df <- bind_rows(or_celltype, or_consensus) %>%
+  mutate(
+    cell_type = case_when(
+      category %in% c("Excitatory", "Exc.Consensus") ~ "Excitatory neuron group",
+      category %in% c("Inhibitory", "Inh.Consensus") ~ "Inhibitory neuron group"
+    ),
+    category = factor(category, levels = c("Exc.Consensus", "Excitatory", "Inh.Consensus", "Inhibitory")),
+    range_label = factor(range_label, levels = c("0-5%", "0-10%"))
+  )
+
+# consensus first
+network_order <- plot_df %>%
+  group_by(network_name) %>%
+  summarise(shared_n = sum(category %in% c("Inh.Consensus", "Exc.Consensus"))) %>%
+  dplyr::arrange(dplyr::desc(shared_n), network_name) %>%
+  pull(network_name)
+plot_df$network_name <- factor(plot_df$network_name, levels = rev(network_order))
+
+plot_df <- plot_df %>%
+  group_by(variant) %>%
+  mutate(label_x = max(odds_ratio, na.rm = TRUE) + 1.15,
+         label_text = paste0("OR = ", sprintf("%.2f", odds_ratio))) %>%
+  ungroup()
+
+pd <- position_dodge(width = 0.7)
+
+p_s3c <- ggplot(plot_df, aes(x = odds_ratio, y = network_name, color = category, shape = range_label)) +
+  geom_vline(xintercept = 1, linetype = "dashed", color = "black", linewidth = 1) +
+  geom_point(size = 3, position = pd) +
+  geom_errorbar(aes(xmin = conf_low, xmax = conf_high), width = 0.3, position = pd, linewidth = 1) +
+  geom_text(aes(x = label_x, label = label_text), position = pd,
+            hjust = 0, vjust = 0.5, size = 3, color = "black") +
+  scale_color_manual(values = category_colors) +
+  scale_x_continuous(limits = c(0, max(plot_df$label_x, na.rm = TRUE) + 1.5), breaks = 0:5) +
+  facet_grid(cell_type ~ variant, scales = "free", labeller = labeller(variant = variant_labels)) +
+  labs(title = "Odds Ratio Forest Plot (range: 0-5%, 0-10%)", x = "Odds Ratio", y = "Network") +
+  theme_classic(base_size = 14) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1), legend.position = "right")
+
+p_s3c
+ggsave("output/fig/figS3c_forest.png", p_s3c, width = 11, height = 10, dpi = 300, bg = "white")
+```

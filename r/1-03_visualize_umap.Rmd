@@ -1,0 +1,78 @@
+---
+title: "MultiLayer"
+author: "Taikihara"
+date: "2024/8/29"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(dplyr)
+library(umap)
+library(ggplot2)
+```
+
+```{r include=FALSE}
+load("data/rwrm_cutoff_epinw_cohortseed_res_metadata.rda")  # df_rwrm_co_meta
+load("data/rwrm_cutoff_epinw_cohortseed_res_data.rda")      # df_rwrm_co_data
+```
+
+# UMAP of RWR scores (seed: P < 0.01)
+```{r}
+filtered_rwrm_meta_focused <- df_rwrm_co_meta %>%
+  dplyr::filter(network1 == "StringPPI") %>%
+  dplyr::filter(seed_cutoff == 0.010)
+
+selected_columns <- filtered_rwrm_meta_focused$data_col
+
+plot_data_focused_t <- t(df_rwrm_co_data %>% dplyr::select(all_of(selected_columns)))
+# genes without NA
+plot_data_focused_t_clean <- plot_data_focused_t[, complete.cases(t(plot_data_focused_t))]
+
+set.seed(123)
+umap_result <- umap::umap(plot_data_focused_t_clean, n_neighbors = 15, min_dist = 0.05, spread = 1)
+
+umap_focused_df <- as.data.frame(umap_result$layout)
+colnames(umap_focused_df) <- c("UMAP1", "UMAP2")
+umap_focused_df$sample <- rownames(umap_focused_df)
+umap_focused_df <- umap_focused_df %>%
+  left_join(filtered_rwrm_meta_focused, by = c("sample" = "data_col"))
+```
+
+```{r fig.width = 7, fig.height=4}
+excitatory_network <- c("L2.3.ITGRN","L4.ITGRN","L5.6.NPGRN","L5.ETGRN","L5.ITGRN","L6.CTGRN","L6.IT.Car3GRN","L6.ITGRN","L6bGRN")
+inhibitory_network <- c("ChandelierGRN","Lamp5.Lhx6GRN","Lamp5GRN","Pax6GRN","PvalbGRN","SncgGRN","SstGRN","VipGRN")
+glia_network <- c("AstGRN","EndGRN","ImmuneGRN","MicGRN","OliGRN","OPCGRN","VLMCGRN")
+seed_labels <- c("Seed_0.01_WES_damaging_missense_logP" = "damaging missense", "Seed_0.01_WES_ptv_logP" = "ptv")
+
+umap_plot_celltype_seedname <- ggplot(umap_focused_df %>%
+  mutate(network_type = case_when(
+    network_name == "StringPPI" ~ "PPI",
+    network_name %in% paste0("StringPPI-", excitatory_network) ~ "PPI + Exc.GRN",
+    network_name %in% paste0("StringPPI-", inhibitory_network) ~ "PPI + Inh.GRN",
+    network_name %in% paste0("StringPPI-", glia_network) ~ "PPI + Non-neu.GRN")) %>%
+  dplyr::mutate(network_type = factor(network_type, levels = c("PPI", "PPI + Exc.GRN", "PPI + Inh.GRN", "PPI + Non-neu.GRN"))),
+  aes(x = UMAP1, y = UMAP2, color = network_type, shape = seed_name, label = sample)) +
+  geom_point(alpha = 0.6, size = 2) +
+  scale_shape_discrete(labels = seed_labels) +
+  labs(title = "UMAP", x = "UMAP1", y = "UMAP2", color = "Network type", shape = "Seed") +
+  theme_classic()
+
+print(umap_plot_celltype_seedname)
+
+saveRDS(umap_plot_celltype_seedname, file = "output/fig/umap_plot_celltype_seedname.rds")
+```
+
+# Supplementary Fig. S1 (colored by network context)
+```{r fig.width = 9, fig.height=5}
+p_s1 <- umap_focused_df %>%
+  dplyr::mutate(network_name = gsub("String", "", network_name),
+                variant = dplyr::recode(variant, "damaging_missense" = "damaging missense")) %>%
+  ggplot(aes(x = UMAP1, y = UMAP2, color = network_name, label = sample, shape = variant)) +
+  geom_point(alpha = 0.6, size = 3) +
+  labs(title = "", x = "UMAP1", y = "UMAP2") +
+  theme_classic()
+
+p_s1
+ggsave("output/fig/figS1_umap_network.png", p_s1, width = 9, height = 5, dpi = 300, bg = "white")
+```

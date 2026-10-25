@@ -1,0 +1,18 @@
+# ignore everything except scripts
+/*
+!/.gitignore
+!/README.md
+
+!/r/
+/r/*
+!/r/*.Rmd
+!/r/function/
+
+!/python/
+/python/*
+!/python/*.ipynb
+
+# results
+*.rds
+*.rda
+*.RData

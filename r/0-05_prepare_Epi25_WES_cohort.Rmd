@@ -1,0 +1,35 @@
+---
+title: "epi_nw_rwr"
+author: "Taikihara"
+date: "2024/8/7"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(dplyr)
+library(readr)
+```
+
+```{r include=FALSE}
+load("data/all_genes_ensembl.rda")
+```
+
+# Epi25 gene-level burden results
+Downloaded from https://epi-25.org (Epi25_gene_results.tsv)
+
+```{r}
+epi25 <- read_table("data/original_data/Epi25_gene_results.tsv") %>%
+  dplyr::mutate(gene_name = ifelse(gene_id %in% names(all_gene_ensembl), all_gene_ensembl[gene_id], gene_id))
+
+# all epilepsy (EPI), genes in Ensembl GRCh38.113
+epi25_EPI <- epi25 %>%
+  dplyr::filter(gene_id %in% names(all_gene_ensembl)) %>%
+  dplyr::filter(group == "EPI")
+
+for (pval_type in c("ptv_pval", "damaging_missense_pval")) {
+  epi25_EPI[[paste0("log_", pval_type)]] <- -log10(epi25_EPI[[pval_type]])
+}
+
+save(epi25_EPI, file = "data/epi25_wes_epi.rda")
+```

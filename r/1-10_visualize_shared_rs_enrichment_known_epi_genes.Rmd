@@ -1,0 +1,184 @@
+---
+title: "MultiLayer"
+author: "Taikihara"
+date: "2024/8/29"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(dplyr)
+library(ggplot2)
+library(ggridges)
+library(patchwork)
+```
+
+```{r include=FALSE}
+load("data/rwrm_epinw_cutoff_randomseed_co001_rs_cum_or_res.rda") # co001_rs_cum_or_res
+```
+
+# Permutation test (1,000 random seed sets)
+```{r}
+default_colors <- scales::hue_pal()(4)
+
+# one-sided empirical P
+get_perm_p <- function(shuffle_vals, true_val) {
+  mean(shuffle_vals >= true_val)
+}
+
+# labels used in the paper
+network_labels <- c("StringPPI-Ex.sharedGRN" = "PPI + Exc.Consensus GRN", "StringPPI-In.sharedGRN" = "PPI + Inh.Consensus GRN")
+category_labels <- c("Ex.shared" = "PPI + Exc.Consensus GRN", "In.shared" = "PPI + Inh.Consensus GRN")
+variant_labels <- c("damaging_missense" = "damaging missense", "ptv" = "ptv")
+
+ridge_theme <- theme_ridges(font_size = 15) +
+  theme(legend.position = "bottom",
+        panel.border = element_blank(),
+        plot.title = element_text(size = 18, face = "bold"),
+        plot.subtitle = element_text(size = 17),
+        axis.title.x = element_text(size = 16, face = "bold"),
+        axis.title.y = element_text(size = 16, face = "bold"),
+        axis.text.y = element_text(size = 14))
+```
+
+## Fig. 1e: all epilepsy-associated genes (Exc.Consensus, Inh.Consensus)
+```{r fig.width = 12, fig.height=10}
+make_perm_plot <- function(network_name_val, obs_col, title = NULL) {
+  plot_df <- co001_rs_cum_or_res %>%
+    dplyr::filter(network_name == network_name_val,
+           class_label == "NonPotential-Epilepsy genes",
+           range_label %in% c("0-10%", "0-5%")) %>%
+    mutate(range_label = factor(range_label, levels = c("0-10%", "0-5%")))
+
+  stats_df <- plot_df %>%
+    group_by(range_label, variant) %>%
+    summarise(true_val = odds_ratio[shuffle == FALSE][1],
+              shuffle_vals = list(odds_ratio[shuffle == TRUE]),
+              pvalue = get_perm_p(shuffle_vals[[1]], true_val),
+              .groups = "drop") %>%
+    mutate(signif_label = case_when(is.na(pvalue) ~ "",
+                                    pvalue < 0.001 ~ "***",
+                                    pvalue < 0.01 ~ "**",
+                                    pvalue < 0.05 ~ "*",
+                                    TRUE ~ "ns"))
+
+  perm_df <- plot_df %>% dplyr::filter(shuffle == TRUE) %>% mutate(Type = "Permutation")
+  true_df <- plot_df %>% dplyr::filter(shuffle == FALSE) %>% mutate(Type = "Observed")
+  true_stats_df <- stats_df %>%
+    left_join(true_df %>% distinct(variant, range_label, odds_ratio), by = c("variant", "range_label"))
+
+  p <- ggplot() +
+    geom_density_ridges(data = perm_df, aes(x = odds_ratio, y = range_label, fill = Type),
+                        color = "gray20", alpha = 0.3, scale = 1.5, rel_min_height = 0.01) +
+    geom_segment(data = true_df,
+                 aes(x = odds_ratio, xend = odds_ratio,
+                     y = as.numeric(range_label) - 0.15, yend = as.numeric(range_label) + 0.3,
+                     color = Type),
+                 size = 2.5) +
+    geom_text(data = true_stats_df,
+              aes(x = odds_ratio, y = as.numeric(range_label) + 0.36, label = signif_label),
+              hjust = 0.5, vjust = 0, size = 4, fontface = "bold", color = "black") +
+    geom_vline(xintercept = 1, linetype = "dashed", color = "black", size = 1) +
+    scale_fill_manual(values = c("Permutation" = "gray60")) +
+    scale_color_manual(values = c("Observed" = obs_col)) +
+    labs(title = title, subtitle = network_labels[[network_name_val]],
+         y = "Top % Range", x = "Odds Ratio", fill = "", color = "") +
+    ridge_theme +
+    facet_wrap(~variant, labeller = as_labeller(variant_labels))
+
+  list(plot = p, perm_data = perm_df, true_data = true_df,
+       stats_data = stats_df, true_stats_data = true_stats_df,
+       default_colors = default_colors,
+       all_params = list(subtitle = network_name_val, panel_title = title))
+}
+
+permutation_plot_ex <- make_perm_plot("StringPPI-Ex.sharedGRN", default_colors[2],
+                                      "Permutation test assessing enrichment of all epilepsy-associated genes")
+permutation_plot_in <- make_perm_plot("StringPPI-In.sharedGRN", default_colors[3])
+
+(permutation_plot_ex$plot / permutation_plot_in$plot) +
+  plot_layout(heights = c(1, 1), guides = "collect") & theme(legend.position = "top")
+
+saveRDS(list(excitatory = permutation_plot_ex, inhibitory = permutation_plot_in),
+        file = "output/fig/permutation_plot_bundle.rds")
+```
+
+## Supplementary Fig. S4: gene subclasses
+```{r fig.width = 15, fig.height=7}
+target_classes <- c("Epilepsy genes", "Neurodevelopment-associated epilepsy genes", "Epilepsy-related genes")
+formatClassLabel <- function(cls) {
+  ifelse(cls == "Neurodevelopment-associated epilepsy genes", gsub("epilepsy", "\nepilepsy", cls), cls)
+}
+
+# scenarios significant in Fig. 1e
+plot_df_all <- co001_rs_cum_or_res %>%
+  dplyr::filter(
+    category %in% c("Ex.shared", "In.shared"),
+    class_label %in% target_classes,
+    (category == "Ex.shared" & ((variant == "ptv" & range_label == "0-10%") |
+                                (variant == "damaging_missense" & range_label == "0-5%"))) |
+    (category == "In.shared" & variant == "ptv" & range_label == "0-10%")
+  ) %>%
+  mutate(class_label_fmt = factor(formatClassLabel(class_label), levels = rev(formatClassLabel(target_classes))),
+         range_label = factor(range_label, levels = c("0-5%", "0-10%")),
+         Type = ifelse(shuffle, "Permutation", "Observed"),
+         observed_color = case_when(category == "Ex.shared" ~ default_colors[2],
+                                    category == "In.shared" ~ default_colors[3]))
+
+stats_df_all <- plot_df_all %>%
+  group_by(category, variant, class_label_fmt) %>%
+  summarise(true_val = odds_ratio[shuffle == FALSE][1],
+            shuffle_vals = list(odds_ratio[shuffle == TRUE]),
+            pvalue = get_perm_p(shuffle_vals[[1]], true_val),
+            .groups = "drop") %>%
+  mutate(signif_label = case_when(is.na(pvalue) ~ "",
+                                  pvalue < 0.001 ~ "***",
+                                  pvalue < 0.01 ~ "**",
+                                  pvalue < 0.05 ~ "*",
+                                  pvalue < 0.08 & pvalue > 0.05 ~ as.character(sprintf("%.3f", pvalue)),
+                                  TRUE ~ "ns"))
+
+true_stats_df_all <- stats_df_all %>%
+  left_join(plot_df_all %>% dplyr::filter(Type == "Observed") %>% distinct(category, variant, class_label_fmt, odds_ratio),
+            by = c("category", "variant", "class_label_fmt"))
+
+p_subclass <- ggplot() +
+  geom_density_ridges(data = plot_df_all %>% dplyr::filter(Type == "Permutation"),
+                      aes(x = odds_ratio, y = class_label_fmt, fill = Type),
+                      color = "gray20", alpha = 0.3, scale = 1.5, rel_min_height = 0.01) +
+  geom_segment(data = plot_df_all %>% dplyr::filter(Type == "Observed"),
+               aes(x = odds_ratio, xend = odds_ratio,
+                   y = as.numeric(class_label_fmt) - 0.15, yend = as.numeric(class_label_fmt) + 0.3,
+                   color = observed_color),
+               size = 2.5) +
+  geom_text(data = true_stats_df_all,
+            aes(x = odds_ratio, y = as.numeric(class_label_fmt) + 0.36, label = signif_label),
+            hjust = 0.5, vjust = 0, size = 4, fontface = "bold", color = "black") +
+  geom_vline(xintercept = 1, linetype = "dashed", color = "black", size = 1) +
+  scale_fill_manual(values = c("Permutation" = "gray60")) +
+  scale_color_identity(guide = "legend",
+                       breaks = c(default_colors[2], default_colors[3]),
+                       labels = c("Excitatory Observed", "Inhibitory Observed"),
+                       name = "") +
+  labs(title = "Permutation test for subclass of epilepsy-associated genes",
+       subtitle = "damaging missense: top 0-5%, ptv: top 0-10%",
+       y = "", x = "Odds Ratio", fill = "", color = "") +
+  ridge_theme +
+  facet_grid(. ~ category + variant, labeller = labeller(category = category_labels, variant = variant_labels))
+
+p_subclass
+ggsave("output/fig/figS4_permutation_subclass.png", p_subclass, width = 15, height = 7, dpi = 300, bg = "white")
+
+saveRDS(
+  list(plot_data = plot_df_all,
+       stats_data = stats_df_all,
+       true_stats_data = true_stats_df_all,
+       default_colors = default_colors,
+       target_classes = target_classes,
+       formatClassLabel = formatClassLabel,
+       params = list(subtitle = "damaging missense: top 0-5%, ptv: top 0-10%",
+                     title = "Permutation test for subclass of epilepsy-associated genes"),
+       plot = p_subclass),
+  file = "output/fig/permutation_plot_subclass.rds"
+)
+```

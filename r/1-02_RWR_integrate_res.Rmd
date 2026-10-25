@@ -1,0 +1,80 @@
+---
+title: "MultiLayer"
+author: "Taikihara"
+date: "2024/8/29"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(dplyr)
+library(tidyr)
+library(tools)
+```
+
+# Integrate RWR results
+```{r}
+list_rds_data <- function(data_path, data_type) {
+  rds_files <- list.files(data_path, pattern = "\\.rds$", full.names = TRUE)
+  results_list <- list()
+  for (file in rds_files) {
+    data <- readRDS(file)
+    for (key in names(data)) {
+      key_parts <- strsplit(key, "__")[[1]]
+      results_list[[length(results_list) + 1]] <- list(
+        file_name = file_path_sans_ext(basename(file)),
+        network_name = key_parts[1],
+        seed_name = key_parts[2],
+        data = data[[key]][[data_type]]
+      )
+    }
+  }
+  return(results_list)
+}
+
+create_dataframes <- function(results_list) {
+  metadata <- do.call(rbind, lapply(results_list, function(x) {
+    data.frame(file_name = x$file_name,
+               network_name = x$network_name,
+               seed_name = x$seed_name,
+               stringsAsFactors = FALSE)
+  }))
+
+  data_list <- lapply(results_list, function(x) {
+    df <- x$data
+    colnames(df) <- c("NodeNames", paste(x$network_name, x$seed_name, sep = "__"))
+    df
+  })
+  data <- Reduce(function(x, y) full_join(x, y, by = "NodeNames"), data_list)
+  rownames(data) <- data$NodeNames
+  data <- data %>% dplyr::select(-NodeNames)
+
+  return(list(metadata = metadata, data = data))
+}
+
+rwrm_res <- list_rds_data("data/cutoff_cohortseed_res", "RWRM_Results")
+df_rwrm_res <- create_dataframes(rwrm_res)
+
+df_rwrm_co_meta <- df_rwrm_res$metadata
+df_rwrm_co_data <- df_rwrm_res$data %>%
+  tibble::rownames_to_column("gene")
+```
+
+# Metadata
+```{r}
+df_rwrm_co_meta <- df_rwrm_co_meta %>%
+  mutate(
+    data_col = paste(network_name, seed_name, sep = "__"),
+    variant = case_when(
+      grepl("WES_damaging_missense_logP", seed_name) ~ "damaging_missense",
+      grepl("WES_ptv_logP", seed_name) ~ "ptv"
+    ),
+    seed_cutoff = as.numeric(sub("^Seed_([0-9.]+).*", "\\1", seed_name))
+  ) %>%
+  tidyr::separate(network_name, sep = "-", into = c("network1", "network2"),
+                  extra = "merge", remove = FALSE, fill = "right") %>%
+  dplyr::mutate(multiplex = ifelse(grepl("-", network_name), "dilayer", "monolayer"))
+
+save(df_rwrm_co_meta, file = "data/rwrm_cutoff_epinw_cohortseed_res_metadata.rda")
+save(df_rwrm_co_data, file = "data/rwrm_cutoff_epinw_cohortseed_res_data.rda")
+```

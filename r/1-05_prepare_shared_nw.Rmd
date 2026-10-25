@@ -1,0 +1,152 @@
+---
+title: "MultiLayer"
+author: "Taikihara"
+date: "2024/8/29"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(dplyr)
+library(igraph)
+library(ggplot2)
+library(ComplexUpset)
+library(patchwork)
+library(scales)
+```
+
+```{r include=FALSE}
+load("data/network_graph_monolayer_list.rda")  # nw_g_mono_list
+```
+
+# Consensus GRNs (nodes and edges shared by all GRNs)
+```{r}
+excitatory_network <- c("L2.3.ITGRN", "L4.ITGRN", "L5.6.NPGRN", "L5.ETGRN", "L5.ITGRN", "L6.CTGRN", "L6.IT.Car3GRN", "L6.ITGRN", "L6bGRN")
+inhibitory_network <- c("ChandelierGRN","Lamp5.Lhx6GRN","Lamp5GRN","Pax6GRN","PvalbGRN","SncgGRN","SstGRN","VipGRN")
+
+make_consensus <- function(networks) {
+  common_graph <- nw_g_mono_list[[networks[1]]]
+  for (i in 2:length(networks)) {
+    common_graph <- intersection(common_graph, nw_g_mono_list[[networks[i]]])
+  }
+  induced_subgraph(common_graph, V(common_graph)[degree(common_graph) > 0])
+}
+
+ex_nw_g_mono_list <- append(nw_g_mono_list[excitatory_network], list(Ex.sharedGRN = make_consensus(excitatory_network)))
+in_nw_g_mono_list <- append(nw_g_mono_list[inhibitory_network], list(In.sharedGRN = make_consensus(inhibitory_network)))
+
+# PPI + GRN
+ex_nw_g_di_list <- list()
+for (g_name in names(ex_nw_g_mono_list)) {
+  ex_nw_g_di_list[[paste0("StringPPI-", g_name)]] <- list(nw_g_mono_list[["StringPPI"]], ex_nw_g_mono_list[[g_name]])
+}
+in_nw_g_di_list <- list()
+for (g_name in names(in_nw_g_mono_list)) {
+  in_nw_g_di_list[[paste0("StringPPI-", g_name)]] <- list(nw_g_mono_list[["StringPPI"]], in_nw_g_mono_list[[g_name]])
+}
+
+save(ex_nw_g_mono_list, file = "data/ex_network_graph_monolayer_list.rda")
+save(ex_nw_g_di_list, file = "data/ex_network_graph_dilayer_list.rda")
+save(in_nw_g_mono_list, file = "data/in_network_graph_monolayer_list.rda")
+save(in_nw_g_di_list, file = "data/in_network_graph_dilayer_list.rda")
+```
+
+# Supplementary Fig. S2b-e (UpSet plots)
+```{r fig.width = 7, fig.height=5}
+upset_df <- function(set_list) {
+  all_items <- unique(unlist(set_list))
+  df <- data.frame(item = all_items)
+  for (name in names(set_list)) df[[name]] <- all_items %in% set_list[[name]]
+  df
+}
+
+plot_upset <- function(df, set_names, col, title) {
+  ComplexUpset::upset(
+    df,
+    intersect = set_names,
+    n_intersections = 10,
+    # bar shared by all GRNs (= consensus GRN)
+    queries = list(
+      upset_query(intersect = set_names, color = col, fill = col,
+                  only_components = c("intersections_matrix", "Intersection size"))
+    ),
+    encode_sets = FALSE,
+    set_sizes = upset_set_size() + theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1)),
+    base_annotations = list('Intersection size' = intersection_size(counts = FALSE)),
+    themes = upset_default_themes(),
+    height_ratio = 1.3,
+    width_ratio = 0.5,
+    stripes = upset_stripes(colors = c("gray95", "white"))
+  ) +
+    labs(title = title, y = "Network") +
+    theme(axis.text.y = element_text(size = 10, vjust = 0.5, hjust = 1))
+}
+
+edge_names <- function(g) {
+  el <- as_edgelist(g)
+  if (nrow(el) == 0) return(character(0))
+  apply(el, 1, function(x) paste(sort(x), collapse = "|"))
+}
+
+ex_node_upset <- plot_upset(upset_df(lapply(nw_g_mono_list[excitatory_network], function(g) V(g)$name)),
+                            excitatory_network, "#0072B2", "Node intersection (Ex)")
+ex_edge_upset <- plot_upset(upset_df(lapply(nw_g_mono_list[excitatory_network], edge_names)),
+                            excitatory_network, "#0072B2", "Edge intersection (Ex)")
+in_node_upset <- plot_upset(upset_df(lapply(nw_g_mono_list[inhibitory_network], function(g) V(g)$name)),
+                            inhibitory_network, "#E69F00", "Node intersection (In)")
+in_edge_upset <- plot_upset(upset_df(lapply(nw_g_mono_list[inhibitory_network], edge_names)),
+                            inhibitory_network, "#E69F00", "Edge intersection (In)")
+
+ex_node_upset
+ex_edge_upset
+in_node_upset
+in_edge_upset
+
+ggsave("output/fig/figS2b_ex_node_upset.png", ex_node_upset + patchwork::plot_annotation(theme = theme(plot.margin = margin(10, 10, 10, 30))), width = 7, height = 5, dpi = 300, bg = "white")
+ggsave("output/fig/figS2c_ex_edge_upset.png", ex_edge_upset + patchwork::plot_annotation(theme = theme(plot.margin = margin(10, 10, 10, 30))), width = 7, height = 5, dpi = 300, bg = "white")
+ggsave("output/fig/figS2d_in_node_upset.png", in_node_upset + patchwork::plot_annotation(theme = theme(plot.margin = margin(10, 10, 10, 30))), width = 7, height = 5, dpi = 300, bg = "white")
+ggsave("output/fig/figS2e_in_edge_upset.png", in_edge_upset + patchwork::plot_annotation(theme = theme(plot.margin = margin(10, 10, 10, 30))), width = 7, height = 5, dpi = 300, bg = "white")
+```
+
+# Supplementary Fig. S2f,g (number of nodes and edges)
+```{r fig.width = 12, fig.height=4}
+ex_shared_col <- "#0072B2"
+in_shared_col <- "#E69F00"
+ex_raw_col    <- scales::alpha(ex_shared_col, 0.3)
+in_raw_col    <- scales::alpha(in_shared_col, 0.3)
+
+total_stats_df <- data.frame(
+  network = c(names(ex_nw_g_mono_list), names(in_nw_g_mono_list)),
+  nodes = c(sapply(ex_nw_g_mono_list, vcount), sapply(in_nw_g_mono_list, vcount)),
+  edges = c(sapply(ex_nw_g_mono_list, ecount), sapply(in_nw_g_mono_list, ecount))
+) %>%
+  mutate(color = case_when(network == "Ex.sharedGRN" ~ ex_shared_col,
+                           network %in% excitatory_network ~ ex_raw_col,
+                           network == "In.sharedGRN" ~ in_shared_col,
+                           network %in% inhibitory_network ~ in_raw_col),
+         network = factor(network, levels = c("Ex.sharedGRN", excitatory_network, "In.sharedGRN", inhibitory_network)))
+
+bar_plot <- function(y, title, ylab) {
+  ggplot(total_stats_df, aes(x = network, y = .data[[y]], fill = color)) +
+    geom_bar(stat = "identity") +
+    labs(title = title, x = "GRN", y = ylab) +
+    scale_fill_identity(
+      guide = "legend", name = NULL,
+      breaks = c(ex_shared_col, ex_raw_col, in_shared_col, in_raw_col),
+      labels = c("Exc.Consensus GRN", "Excitatory GRNs (individual)",
+                 "Inh.Consensus GRN", "Inhibitory GRNs (individual)")
+    ) +
+    scale_x_discrete(labels = function(x) dplyr::recode(
+      x, "Ex.sharedGRN" = "Exc.Consensus", "In.sharedGRN" = "Inh.Consensus"
+    )) +
+    theme_minimal() +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1))
+}
+
+p_nodes_edges <- bar_plot("nodes", "Number of Nodes in All Networks", "Nodes") +
+  bar_plot("edges", "Number of Edges in All Networks", "Edges") +
+  plot_layout(guides = "collect") & theme(legend.position = "bottom")
+
+p_nodes_edges
+ggsave("output/fig/figS2fg_nodes_edges.png", p_nodes_edges, width = 12, height = 4, dpi = 300, bg = "white")
+```

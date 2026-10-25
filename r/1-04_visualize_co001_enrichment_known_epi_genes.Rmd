@@ -1,0 +1,285 @@
+---
+title: "MultiLayer"
+author: "Taikihara"
+date: "2024/8/29"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(dplyr)
+library(tidyr)
+library(igraph)
+library(ggplot2)
+library(ggpubr)
+library(stringr)
+library(scales)
+```
+
+```{r include=FALSE}
+load("data/epi_gene_Zhang2024.rda")                         # Zhang2024_filtered
+load("data/epi_cohort_cutoff_seed_list.rda")                # co_epi_seed_lists
+load("data/network_graph_monolayer_list.rda")               # nw_g_mono_list
+load("data/rwrm_cutoff_epinw_cohortseed_res_metadata.rda")  # df_rwrm_co_meta
+load("data/rwrm_cutoff_epinw_cohortseed_res_data.rda")      # df_rwrm_co_data
+```
+
+# Known epilepsy genes
+```{r}
+zhang_epilepsy_genes = unique(Zhang2024_filtered %>% dplyr::filter(class == "Epilepsy genes") %>% pull(gene))
+zhang_neurodevelopment_genes = unique(Zhang2024_filtered %>% dplyr::filter(class == "Neurodevelopment-associated epilepsy genes") %>% pull(gene))
+zhang_epilepsy_related_genes = unique(Zhang2024_filtered %>% dplyr::filter(class == "Epilepsy-related genes") %>% pull(gene))
+zhang_nonpotential_epilepsy_genes = unique(Zhang2024_filtered %>% dplyr::filter(class != "Potential epilepsy-associated genes") %>% pull(gene))
+
+# background: genes in STRING PPI
+all_genes_in_StringPPI <- V(nw_g_mono_list[["StringPPI"]])$name %>% unique()
+
+excitatory_network <- c("L2.3.ITGRN","L4.ITGRN","L5.6.NPGRN","L5.ETGRN","L5.ITGRN","L6.CTGRN","L6.IT.Car3GRN","L6.ITGRN","L6bGRN")
+inhibitory_network <- c("ChandelierGRN","Lamp5.Lhx6GRN","Lamp5GRN","Pax6GRN","PvalbGRN","SncgGRN","SstGRN","VipGRN")
+glia_network <- c("AstGRN","EndGRN","ImmuneGRN","MicGRN","OliGRN","OPCGRN","VLMCGRN")
+```
+
+# Ranking within STRING PPI genes (seed genes removed)
+```{r}
+all_networks_with_prefix <- c("StringPPI",
+                              paste0("StringPPI-", c(excitatory_network, inhibitory_network, glia_network)))
+
+filtered_rwrm_meta <- df_rwrm_co_meta %>%
+  dplyr::filter(network1 == "StringPPI", seed_cutoff == 0.010)
+
+selected_columns <- filtered_rwrm_meta %>% pull(data_col)
+
+add_category <- function(df) {
+  df %>%
+    mutate(category = case_when(
+      network_name == "StringPPI" ~ "StringPPI",
+      network_name %in% paste0("StringPPI-", excitatory_network) ~ "Excitatory",
+      network_name %in% paste0("StringPPI-", inhibitory_network) ~ "Inhibitory",
+      network_name %in% paste0("StringPPI-", glia_network) ~ "Glia"
+    ))
+}
+
+ranked_data <- df_rwrm_co_data %>%
+  dplyr::select(gene, all_of(selected_columns)) %>%
+  pivot_longer(-gene, names_to = "column", values_to = "score") %>%
+  drop_na() %>%
+  dplyr::filter(gene %in% all_genes_in_StringPPI) %>%
+  left_join(filtered_rwrm_meta %>% dplyr::select(data_col, variant, network_name),
+            by = c("column" = "data_col")) %>%
+  add_category() %>%
+  group_by(column, variant) %>%
+  dplyr::filter(
+    !(
+      (variant == "damaging_missense" & gene %in% names(co_epi_seed_lists[["Seed_0.01_WES_damaging_missense_logP"]])) |
+      (variant == "ptv" & gene %in% names(co_epi_seed_lists[["Seed_0.01_WES_ptv_logP"]]))
+    )
+  ) %>%
+  mutate(rank = rank(-score, ties.method = "first")) %>%
+  ungroup()
+```
+
+# Odds ratio (Fisher's exact test)
+```{r}
+calculate_odds_ratio <- function(data, all_genes, target_genes, class_label, range_label) {
+  top_target_count <- sum(data$gene %in% target_genes)
+  top_non_target_count <- nrow(data) - top_target_count
+
+  total_target_count <- sum(all_genes %in% target_genes)
+  total_non_target_count <- length(all_genes) - total_target_count
+
+  contingency_table <- matrix(c(top_target_count, top_non_target_count,
+                                total_target_count - top_target_count,
+                                total_non_target_count - top_non_target_count),
+                              nrow = 2)
+  or_result <- fisher.test(contingency_table)
+
+  data.frame(
+    column = unique(data$column),
+    class_label = class_label,
+    range_label = range_label,
+    odds_ratio = or_result$estimate,
+    conf_low = or_result$conf.int[1],
+    conf_high = or_result$conf.int[2],
+    p_value = or_result$p.value
+  )
+}
+
+calc_all_classes <- function(data, range_label) {
+  bind_rows(
+    calculate_odds_ratio(data, all_genes_in_StringPPI, zhang_epilepsy_genes, "Epilepsy genes", range_label),
+    calculate_odds_ratio(data, all_genes_in_StringPPI, zhang_neurodevelopment_genes, "Neurodevelopment-associated epilepsy genes", range_label),
+    calculate_odds_ratio(data, all_genes_in_StringPPI, zhang_epilepsy_related_genes, "Epilepsy-related genes", range_label),
+    calculate_odds_ratio(data, all_genes_in_StringPPI, zhang_nonpotential_epilepsy_genes, "All epilepsy-associated genes", range_label)
+  )
+}
+```
+
+## 5% intervals (0-25%)
+```{r}
+int_steps <- seq(0, 25, by = 5)
+range_pairs <- data.frame(from = head(int_steps, -1) + 1, to = tail(int_steps, -1))
+interval_labels <- paste0(range_pairs$from - 1, "-", range_pairs$to, "%")
+
+interval_odds_ratio_results <- ranked_data %>%
+  group_by(column) %>%
+  group_split() %>%
+  lapply(function(data) {
+    total_genes <- nrow(data)
+    lapply(1:nrow(range_pairs), function(i) {
+      idx_from <- min(ceiling(total_genes * (range_pairs$from[i] - 1) / 100) + 1, total_genes)
+      idx_to   <- min(ceiling(total_genes * range_pairs$to[i] / 100), total_genes)
+      calc_all_classes(data %>% dplyr::filter(rank %in% idx_from:idx_to), interval_labels[i])
+    }) %>% bind_rows()
+  }) %>%
+  bind_rows() %>%
+  mutate(range_label = factor(range_label, levels = interval_labels)) %>%
+  left_join(filtered_rwrm_meta %>% dplyr::select(data_col, variant, network_name), by = c("column" = "data_col")) %>%
+  add_category() %>%
+  group_by(class_label, range_label) %>%
+  mutate(p_value_adj = p.adjust(p_value, method = "BH")) %>%
+  ungroup()
+
+interval_odds_ratio_results$category <- factor(interval_odds_ratio_results$category, levels = c("StringPPI", "Excitatory", "Inhibitory", "Glia"))
+interval_odds_ratio_results$network_name <- factor(interval_odds_ratio_results$network_name, levels = rev(all_networks_with_prefix))
+```
+
+## Top 10%
+```{r}
+top10_odds_ratio_results <- ranked_data %>%
+  group_by(column) %>%
+  group_split() %>%
+  lapply(function(data) {
+    calc_all_classes(data %>% dplyr::filter(rank %in% 1:ceiling(nrow(data) * 10 / 100)), "0-10%")
+  }) %>%
+  bind_rows() %>%
+  left_join(filtered_rwrm_meta %>% dplyr::select(data_col, variant, network_name), by = c("column" = "data_col")) %>%
+  add_category()
+```
+
+# Plots
+```{r fig.width = 10, fig.height=9}
+category_colors <- c("Seed" = "grey",
+                     "StringPPI" = scales::hue_pal()(4)[1],
+                     "Excitatory" = scales::hue_pal()(4)[2],
+                     "Inhibitory" = scales::hue_pal()(4)[3],
+                     "Glia" = scales::hue_pal()(4)[4])
+
+# labels used in the paper
+category_labels <- c("StringPPI" = "PPI", "Excitatory" = "PPI + Exc.GRN", "Inhibitory" = "PPI + Inh.GRN", "Glia" = "PPI + Non-neu.GRN")
+variant_labels <- c("damaging_missense" = "damaging missense", "ptv" = "ptv")
+
+class <- "All epilepsy-associated genes"
+percentile_or_plot <- ggplot(interval_odds_ratio_results %>% dplyr::filter(class_label == class, category != "StringPPI"),
+                             aes(x = range_label, y = odds_ratio, color = category, group = network_name)) +
+  geom_pointrange(aes(ymin = conf_low, ymax = conf_high,
+                      alpha = p_value_adj <= 0.05,
+                      shape = p_value_adj <= 0.05),
+                  position = position_dodge(width = 0.8), size = 1.5, fatten = 1.5) +
+  facet_wrap(~ variant, ncol = 1, labeller = as_labeller(variant_labels)) +
+  labs(title = paste0("Odds Ratios for ", class),
+       x = "RWR Score Percentile",
+       y = "Odds Ratio",
+       color = "Category") +
+  scale_color_manual(values = category_colors, labels = category_labels) +
+  scale_alpha_manual(values = c(`TRUE` = 1, `FALSE` = 0.5)) +
+  scale_shape_manual(values = c("FALSE" = 1, "TRUE" = 19)) +
+  geom_hline(yintercept = 1, linetype = "dashed", color = "black") +
+  theme_classic(base_size = 15) +
+  theme(legend.position = "bottom",
+        panel.border = element_blank(),
+        strip.background = element_blank(),
+        strip.placement = "outside",
+        strip.text = element_text(hjust = 0))
+
+percentile_or_plot
+saveRDS(percentile_or_plot, file = "output/fig/percentile_or_plot.rds")
+```
+
+```{r fig.width = 18, fig.height=8}
+class_list <- c("Epilepsy genes", "Neurodevelopment-associated epilepsy genes", "Epilepsy-related genes")
+class_list_nl <- str_replace(class_list, "Neurodevelopment-associated epilepsy genes", "Neurodevelopment-associated\nepilepsy genes")
+
+# pairwise Wilcoxon test between cell-type categories
+pairwise_pvalues <- function(plot_df) {
+  pvalue_df <- plot_df %>%
+    group_by(class_label, variant) %>%
+    do({
+      res <- pairwise.wilcox.test(.$odds_ratio, .$category, p.adjust.method = "BH")
+      as.data.frame(as.table(res$p.value))
+    }) %>%
+    ungroup() %>%
+    dplyr::filter(!is.na(Freq) & Freq <= 0.05) %>%
+    mutate(label = case_when(Freq <= 0.001 ~ "***",
+                             Freq <= 0.01 ~ "**",
+                             Freq <= 0.05 ~ "*"))
+  max_or_df <- plot_df %>%
+    group_by(class_label, variant) %>%
+    summarise(max_or = max(odds_ratio, na.rm = TRUE), .groups = "drop")
+  pvalue_df %>%
+    left_join(max_or_df, by = c("class_label", "variant")) %>%
+    dplyr::rename(group1 = Var1, group2 = Var2) %>%
+    group_by(class_label, variant) %>%
+    dplyr::arrange(group1, group2) %>%
+    mutate(bar_rank = row_number(),
+           y.position = max_or + bar_rank * (max_or / 11)) %>%
+    ungroup()
+}
+
+top_or_boxplot <- function(plot_df, line_df, pvalue_df, title) {
+  ggboxplot(plot_df, x = "category", y = "odds_ratio",
+            color = "category", fill = NA,
+            palette = category_colors,
+            add = "jitter", outlier.shape = NA, add.params = list(size = 1)) +
+    stat_pvalue_manual(pvalue_df, label = "label",
+                       xmin = "group1", xmax = "group2",
+                       y.position = "y.position", size = 6,
+                       facet.by = c("class_label", "variant")) +
+    facet_grid(variant ~ class_label, scales = "free_y", labeller = labeller(variant = variant_labels)) +
+    labs(title = title, x = "Category", y = "Odds Ratio (0-10%)", color = "Category") +
+    theme_classic(base_size = 15) +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+    geom_hline(data = line_df, aes(yintercept = StringPPI_odds, color = "StringPPI"),
+               linetype = "dashed", linewidth = 1.2, show.legend = TRUE) +
+    scale_color_manual(values = category_colors, labels = category_labels) +
+    scale_x_discrete(labels = category_labels)
+}
+
+# all epilepsy-associated genes
+plot_df1 <- top10_odds_ratio_results %>%
+  dplyr::filter(category %in% c("Excitatory", "Inhibitory", "Glia"),
+         class_label == "All epilepsy-associated genes")
+plot_df1$category <- factor(plot_df1$category, levels = names(category_colors))
+
+stringppi_line_df1 <- top10_odds_ratio_results %>%
+  dplyr::filter(category == "StringPPI", class_label == "All epilepsy-associated genes") %>%
+  dplyr::select(class_label, variant, StringPPI_odds = odds_ratio)
+
+pvalue_df1 <- pairwise_pvalues(plot_df1)
+top_or_plot_all <- top_or_boxplot(plot_df1, stringppi_line_df1, pvalue_df1, "All epilepsy-associated genes")
+
+# gene subclasses
+plot_df2 <- top10_odds_ratio_results %>%
+  dplyr::filter(category %in% c("Excitatory", "Inhibitory", "Glia"),
+         class_label %in% class_list)
+plot_df2$class_label <- factor(plot_df2$class_label, levels = class_list, labels = class_list_nl)
+plot_df2$category <- factor(plot_df2$category, levels = names(category_colors))
+
+stringppi_line_df2 <- top10_odds_ratio_results %>%
+  dplyr::filter(category == "StringPPI", class_label %in% class_list) %>%
+  dplyr::select(class_label, variant, StringPPI_odds = odds_ratio)
+stringppi_line_df2$class_label <- factor(stringppi_line_df2$class_label, levels = class_list, labels = class_list_nl)
+
+pvalue_df2 <- pairwise_pvalues(plot_df2)
+top_or_plot_subclass <- top_or_boxplot(plot_df2, stringppi_line_df2, pvalue_df2, "Epilepsy gene classes") +
+  geom_hline(aes(yintercept = 1), color = "grey", linetype = "dotted", linewidth = 0.5, show.legend = FALSE)
+
+saveRDS(
+  list(
+    all = list(plot = top_or_plot_all, main_data = plot_df1, line_data = stringppi_line_df1,
+               pvalues = pvalue_df1, palette = category_colors),
+    subclass = list(plot = top_or_plot_subclass, main_data = plot_df2, line_data = stringppi_line_df2,
+                    pvalues = pvalue_df2, palette = category_colors)
+  ),
+  file = "output/fig/top_or_plot_both_bundle.rds"
+)
+```

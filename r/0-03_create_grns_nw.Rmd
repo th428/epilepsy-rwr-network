@@ -1,0 +1,137 @@
+---
+title: "epi_nw_rwr"
+author: "Taikihara"
+date: "2024/8/7"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(dplyr)
+library(tidyr)
+library(readr)
+```
+
+```{r include=FALSE}
+load("data/all_genes_ensembl.rda")
+```
+
+# Cell type-specific GRNs (brainSCOPE; Emani et al., Science 2024)
+https://www.science.org/doi/10.1126/science.adi5199
+
+```{r}
+grns_path <- "data/original_data/grn_nw"
+grns_celltype_txt <- list.files(grns_path)
+
+string_alias <- read_table("data/original_data/9606.protein.aliases.v12.0.txt") %>%
+  dplyr::rename("protein_id" = "#string_protein_id")
+```
+
+## Map GRN gene names not found in Ensembl to current symbols
+```{r}
+grn_gene_not_in_ensembl <- c()
+for (txt in grns_celltype_txt) {
+  data <- read_tsv(file.path(grns_path, txt))
+  diff <- setdiff(union(data$TF, data$TG) %>% unique(), all_gene_ensembl)
+  grn_gene_not_in_ensembl <- append(grn_gene_not_in_ensembl, diff)
+}
+grn_gene_not_in_ensembl <- unique(grn_gene_not_in_ensembl)
+
+# via STRING aliases
+proteinid_not_in_ensembl <- string_alias %>%
+  dplyr::filter(alias %in% grn_gene_not_in_ensembl) %>%
+  dplyr::select(protein_id, alias) %>%
+  distinct()
+
+symbol_change_df <- string_alias %>%
+  dplyr::filter(protein_id %in% proteinid_not_in_ensembl$protein_id, source == "Ensembl_gene") %>%
+  dplyr::select(-source) %>%
+  dplyr::rename(gene_id = alias) %>%
+  left_join(proteinid_not_in_ensembl, by = "protein_id") %>%
+  dplyr::select(-protein_id) %>%
+  mutate(gene_name = sapply(gene_id, function(id) {
+    if (id %in% names(all_gene_ensembl)) all_gene_ensembl[[id]] else NA_character_
+  })) %>%
+  dplyr::select(alias, gene_name) %>%
+  drop_na()
+
+# remaining names: synonyms from Ensembl BioMart
+synonym_to_gene_name <- c(
+  "ARNTL2-AS1" = "BMAL2-AS1",
+  "AZIN1-AS1" = "MAILR",
+  "C21ORF62-AS1" = "EPCIP-AS1",
+  "C22ORF24" = "YWHAH-AS1",
+  "C2orf27A" = "LINC03124",
+  "C2ORF27A" = "LINC03124",
+  "C3ORF67-AS1" = "CFAP20DC-AS1",
+  "C5ORF56" = "CARINH",
+  "C5ORF64" = "LINC03122",
+  "C5ORF66" = "PITX1-AS1",
+  "C6ORF99" = "LINC02901",
+  "C8ORF31" = "LY6S-AS1",
+  "C8ORF37-AS1" = "CFAP418-AS1",
+  "COX10-AS1" = "COX10-DT",
+  "DGCR9" = "DGCR5",
+  "FAM155A-IT1" = "NALF1-IT1",
+  "GARS-DT" = "GARS1-DT",
+  "LINC00271" = "AHI1-DT",
+  "LINC00461" = "MIR9-2HG",
+  "LINC00535" = "CIBAR1-DT",
+  "LINC00551" = "ARGLU1-DT",
+  "LINC00599" = "MIR124-1HG",
+  "LINC00909" = "ZNF407-AS1",
+  "LINC01006" = "RNF32-DT",
+  "LINC01135" = "JUN-DT",
+  "LINC01137" = "LITATS1",
+  "LINC01184" = "SLC12A2-DT",
+  "LINC01197" = "LETR1",
+  "LINC01268" = "MROCKI",
+  "LINC01771" = "LRP8-DT",
+  "OSMR-AS1" = "OSMR-DT",
+  "RFX3-AS1" = "RFX3-DT",
+  "RNF139-AS1" = "RNF139-DT",
+  "RNF144A-AS1" = "GRASLND",
+  "SLC2A1-AS1" = "SLC2A1-DT",
+  "SRP14-AS1" = "SRP14-DT",
+  "SSPO" = "SSPOP",
+  "STAM-AS1" = "STAM-DT",
+  "SUCLG2-AS1" = "SUCLG2-DT",
+  "TMEM161B-AS1" = "TMEM161B-DT",
+  "UBL7-AS1" = "UBL7-DT",
+  "UBR5-AS1" = "UBR5-DT",
+  "WDR11-AS1" = "WDR11-DT",
+  "ZNF75C" = "ZNF75CP",
+  "ZRANB2-AS2" = "ZRANB2-DT"
+)
+
+symbol_change_df <- rbind(symbol_change_df,
+                          data.frame(alias = names(synonym_to_gene_name),
+                                     gene_name = synonym_to_gene_name))
+```
+
+## GRN edge lists
+```{r}
+grns_list <- list()
+
+symbol_alias_list <- symbol_change_df$gene_name
+names(symbol_alias_list) <- symbol_change_df$alias
+
+for (celltype_file in grns_celltype_txt) {
+  data <- read_tsv(file.path(grns_path, celltype_file)) %>%
+    dplyr::rename(TF_old = TF, TG_old = TG) %>%
+    dplyr::mutate(
+      TF = if_else(TF_old %in% names(symbol_alias_list), symbol_alias_list[TF_old], TF_old),
+      TG = if_else(TG_old %in% names(symbol_alias_list), symbol_alias_list[TG_old], TG_old)
+    ) %>%
+    dplyr::select(-TF_old, -TG_old) %>%
+    dplyr::filter(!is.na(TG), !is.na(TF))
+
+  graph_name <- sub("\\.txt$", "", celltype_file)
+
+  # keep genes in Ensembl GRCh38.113
+  grns_list[[graph_name]] <- data %>%
+    dplyr::filter(TG %in% all_gene_ensembl & TF %in% all_gene_ensembl)
+}
+
+save(grns_list, file = "data/grns_nw_list.rda")
+```

@@ -1,0 +1,148 @@
+---
+title: "epi_nw_rwr"
+author: "Taikihara"
+date: "2024/8/7"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(dplyr)
+library(tidyr)
+library(readxl)
+library(stringr)
+```
+
+```{r include=FALSE}
+load("data/all_genes_ensembl.rda")
+```
+
+# Epilepsy-associated genes (Zhang et al., 2024)
+Supplementary tables of Zhang et al. 2024, saved as data/original_data/Zhang2024.xlsx
+
+```{r}
+ZhangFirst <- read_excel("data/original_data/Zhang2024.xlsx", sheet = 1) %>%
+  dplyr::rename("brain_malformation" = "brain malformation",
+                "GenesUpdated" = "Genes updated",
+                "GenesBy2017" = "Genes by 2017",
+                "phenotype" = "Phenotype",
+                "inheritance" = "Inheritance")
+
+ZhangFirst_arranged <- rbind(
+  ZhangFirst %>%
+    dplyr::select(phenotype, GenesBy2017, inheritance, class, onset, brain_malformation) %>%
+    dplyr::rename(gene = GenesBy2017) %>%
+    dplyr::mutate(year = 2017),
+  ZhangFirst %>%
+    dplyr::select(phenotype, GenesUpdated, inheritance, class, onset, brain_malformation) %>%
+    dplyr::rename(gene = GenesUpdated) %>%
+    dplyr::mutate(year = 2024)
+) %>%
+  separate_rows(gene, sep = ";") %>%
+  drop_na(gene) %>%
+  dplyr::mutate(phenotype = sub(" ", "", phenotype))
+
+ZhangLast <- read_excel("data/original_data/Zhang2024.xlsx", sheet = 2) %>%
+  dplyr::rename("brain_malformation" = "brain malformation",
+                "phenotype" = "Phenotype",
+                "inheritance" = "Inheritance",
+                "gene" = "Gene",
+                "gene_id" = "GeneID",
+                "variant" = "Variant") %>%
+  separate_rows(gene, sep = ";") %>%
+  dplyr::mutate(phenotype = gsub("\r\n", ",", phenotype))
+
+Zhang2024 <- rbind(
+  ZhangFirst_arranged %>%
+    dplyr::mutate(gene_id = NA, variant = NA),
+  ZhangLast %>%
+    dplyr::mutate(year = NA)
+) %>%
+  mutate(gene = str_replace_all(gene, " ", ""))
+```
+
+## Update gene symbols
+Old symbols were mapped to current symbols using STRING aliases, Ensembl and literature.
+```{r}
+synonym_to_gene_name <- c(
+  "KIAA2022" = "NEXMIF",
+  "UHRF1BP1" = "BLTP3A",
+  "C16orf62" = "VPS35L",
+  "C20orf194" = "DNAAF9",
+  "ZFYVE20" = "RBSN",
+  "AARS" = "AARS1",
+  "EFCAB1" = "CLXN",
+  "KIAA1109" = "BLTP1",
+  "ARNTL2" = "BMAL2",
+  "C19orf61" = "SMG9",
+  "SPATA5" = "AFG2A",
+  "MARCH6" = "MARCHF6",
+  "GUCY1A3" = "GUCY1A1",
+  "MTTK" = "TK2",
+  "SPATA5L1" = "AFG2B",
+  "FAM71B" = "GARIN3",
+  "CCDC96" = "CFAP184",
+  "GBA" = "GBA1",
+  "DXS423E" = "SMC1A",
+  "ZADH2" = "PTGR3",
+  "KARS" = "KARS1",
+  "COXFA4" = "NDUFA4",
+  "KIAA0442" = "AUTS2",
+  "TRNR1" = "GFRA1",
+  "TTC30A" = "IFT70A",
+  "PGBD3" = "ERCC6",
+  "HNRPH1" = "HNRNPH1",
+  "ICK" = "CILK1",
+  "BRP44L" = "MPC1",
+  "CYTB" = "MT-CYB",
+  "ATP6" = "MT-ATP6",
+  "ND5" = "MT-ND5",
+  "MTCO2" = "MT-CO2",
+  "ND4" = "MT-ND4",
+  "TEX45" = "SAXO5",
+  "ATP8" = "MT-ATP8",
+  "EPRS" = "EPRS1",
+  "RRNAD1" = "METTL25B",
+  "LPHN2" = "ADGRL2",
+  "NGFRAP1" = "BEX3",
+  "ADPRHL2" = "ADPRS",
+  "EIF2C4" = "AGO4",
+  "HNRPR" = "HNRNPR",
+  "WHSC1" = "NSD2",
+  "CCM1" = "KRIT1",
+  "FIT2" = "FITM2",
+  "ATP5A1" = "ATP5F1A",
+  "COL4A3BP" = "CERT1",
+  "GPR98" = "ADGRV1",
+  "TEX33" = "CIMIP4",
+  "C2orf25" = "MMADHC",
+  "KIAA1456" = "TRMT9B",
+  "ST5" = "DENND2B",
+  "KIAA0100" = "BLTP2",
+  "GPR56" = "ADGRG1",
+  "HADHSC" = "HADH",
+  "SGK223" = "PRAG1",
+  "C18orf25" = "ARK2N",
+  "APOPT1" = "COA8",
+  "B3GNT1" = "B3GNT2",
+  "C10orf2" = "TWNK",
+  "C7orf55" = "FMC1",
+  "COX1" = "MT-CO1",
+  "COX3" = "MT-CO3",
+  "LOR" = "LORICRIN",
+  "ND1" = "MT-ND1",
+  "PARK2" = "PRKN",
+  "QARS" = "QARS1",
+  "SCA2" = "ATXN2",
+  "APOE4" = "APOE"
+)
+
+Zhang2024_update <- Zhang2024 %>%
+  mutate(gene = ifelse(gene %in% names(synonym_to_gene_name), synonym_to_gene_name[gene], gene))
+
+# keep genes in Ensembl GRCh38.113
+Zhang2024_filtered <- Zhang2024_update %>%
+  dplyr::filter(gene %in% all_gene_ensembl)
+
+save(Zhang2024_filtered, file = "data/epi_gene_Zhang2024.rda")
+```

@@ -1,0 +1,113 @@
+---
+title: "MultiLayer"
+author: "Taikihara"
+date: "2024/8/29"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(dplyr)
+library(ggplot2)
+library(MASS)
+```
+
+```{r include=FALSE}
+load("data/epi_gene_Zhang2024.rda")                            # Zhang2024_filtered
+load("data/StringPPI_sharedGRN_union_nw_LeidenResult_df.rda")  # community_detection_res
+```
+
+```{r}
+zhang_epilepsy_genes = unique(Zhang2024_filtered %>% dplyr::filter(class == "Epilepsy genes") %>% pull(gene))
+zhang_nonpotential_epilepsy_genes = unique(Zhang2024_filtered %>% dplyr::filter(class != "Potential epilepsy-associated genes") %>% pull(gene))
+```
+
+# Communities at the selected resolution
+```{r}
+# selected parameters (see 2-03)
+selected_params <- list(
+  "StringPPI-Ex.sharedGRN-union" = list(resolution = 0.155, weights = "0.678, 0.322"),
+  "StringPPI-In.sharedGRN-union" = list(resolution = 0.205, weights = "0.458, 0.542")
+)
+tol <- 1e-8
+
+results_with_epi_modules <- bind_rows(lapply(names(selected_params), function(nw) {
+  modules_df <- community_detection_res %>%
+    dplyr::filter(network == nw,
+           abs(resolution - selected_params[[nw]]$resolution) < tol,
+           weights == selected_params[[nw]]$weights) %>%
+    dplyr::select(network, community, node, community_size,
+                  internal_edge_density, external_edge_density) %>%
+    distinct()
+
+  community_stats <- modules_df %>%
+    group_by(community, community_size) %>%
+    summarise(epilepsy_gene_count = sum(node %in% zhang_nonpotential_epilepsy_genes),
+              contains_epilepsy_gene = any(node %in% zhang_epilepsy_genes),
+              .groups = "drop") %>%
+    mutate(proportion = epilepsy_gene_count / community_size)
+
+  epilepsy_genes_community <- community_stats %>%
+    dplyr::filter(contains_epilepsy_gene, community_size > 1) %>%
+    pull(community)
+
+  modules_df %>%
+    mutate(epi_community = community %in% epilepsy_genes_community) %>%
+    dplyr::rename(gene = node) %>%
+    left_join(community_stats %>% dplyr::select(community, proportion, epilepsy_gene_count), by = "community")
+}))
+
+save(results_with_epi_modules, file = "data/results_with_epi_modules.rda")
+```
+
+# Epilepsy-enriched communities (robust regression + 1 SD)
+```{r fig.width = 7, fig.height=6}
+plot_df <- results_with_epi_modules %>%
+  dplyr::select(-gene) %>%
+  distinct() %>%
+  group_by(network) %>%
+  mutate(
+    rlm_model = list(MASS::rlm(epilepsy_gene_count ~ community_size)),
+    rlm_fit = predict(rlm_model[[1]], newdata = cur_data()),
+    rlm_resid_sd = sd(residuals(rlm_model[[1]])),
+    rlm_upper_SD = rlm_fit + 1 * rlm_resid_sd
+  ) %>%
+  ungroup() %>%
+  mutate(label_above_sd = epilepsy_gene_count > rlm_upper_SD)
+
+sd_epilepsy_community_list <- list(
+  ex_nw = plot_df %>% dplyr::filter(label_above_sd, network == "StringPPI-Ex.sharedGRN-union") %>% distinct(community) %>% dplyr::arrange(community) %>% pull(community),
+  in_nw = plot_df %>% dplyr::filter(label_above_sd, network == "StringPPI-In.sharedGRN-union") %>% distinct(community) %>% dplyr::arrange(community) %>% pull(community)
+)
+save(sd_epilepsy_community_list, file = "data/sd_epilepsy_community_list.rda")
+
+# Fig. 2a
+plot_df <- plot_df %>%
+  mutate(network = case_when(
+    network == "StringPPI-Ex.sharedGRN-union" ~ "PPI + Exc.Consensus GRN",
+    network == "StringPPI-In.sharedGRN-union" ~ "PPI + Inh.Consensus GRN"
+  ))
+
+epilepsy_plot <- ggplot(plot_df, aes(x = community_size, y = epilepsy_gene_count)) +
+  geom_smooth(aes(color = network, linetype = network),
+              method = MASS::rlm, se = FALSE, linewidth = 0.9) +
+  geom_point(data = subset(plot_df, !label_above_sd),
+             aes(shape = network), color = "grey60", alpha = 0.5, size = 2) +
+  geom_point(data = subset(plot_df, label_above_sd),
+             aes(color = network, shape = network), alpha = 0.8, size = 3) +
+  geom_ribbon(data = plot_df,
+              aes(ymin = rlm_fit, ymax = rlm_upper_SD, group = network),
+              fill = "grey80", alpha = 0.2, color = NA) +
+  scale_color_manual(values = c("PPI + Exc.Consensus GRN" = "#0072B2",
+                                "PPI + Inh.Consensus GRN" = "#E69F00")) +
+  scale_shape_manual(values = c(16, 17)) +
+  scale_linetype_manual(values = c("PPI + Exc.Consensus GRN" = "solid",
+                                   "PPI + Inh.Consensus GRN" = "dashed")) +
+  labs(x = "Community size", y = "Epilepsy-associated gene count",
+       color = "Network", shape = "Network", linetype = "Network") +
+  theme_minimal(base_size = 14) +
+  theme(legend.position = "top", panel.grid.minor = element_blank())
+
+print(epilepsy_plot)
+saveRDS(epilepsy_plot, file = "output/fig/epilepsy_plot_comm_size_vs_gene_count.rds")
+```

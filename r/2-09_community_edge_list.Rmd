@@ -1,0 +1,56 @@
+---
+title: "Community edge list for Supplementary Table S3"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(igraph)
+library(dplyr)
+library(readr)
+```
+
+# PPI / GRN edges within each epilepsy-enriched community (columns of Supplementary Table S3)
+```{r}
+
+load("data/ex_network_graph_dilayer_list.rda")   # ex_nw_g_di_list
+load("data/in_network_graph_dilayer_list.rda")   # in_nw_g_di_list
+load("data/results_with_epi_modules.rda")        # results_with_epi_modules
+load("data/sd_epilepsy_community_list.rda")      # sd_epilepsy_community_list
+
+ctx <- list(
+  ex = list(layers = ex_nw_g_di_list[["StringPPI-Ex.sharedGRN"]], net = "StringPPI-Ex.sharedGRN-union",
+            label = "PPI + Exc.Consensus GRN", comms = sd_epilepsy_community_list$ex_nw),
+  in_ = list(layers = in_nw_g_di_list[["StringPPI-In.sharedGRN"]], net = "StringPPI-In.sharedGRN-union",
+             label = "PPI + Inh.Consensus GRN", comms = sd_epilepsy_community_list$in_nw)
+)
+
+edge_str <- function(g) {
+  if (ecount(g) == 0) return(list(n = 0L, s = ""))
+  e <- igraph::as_data_frame(g, what = "edges")
+  a <- pmin(e$from, e$to); b <- pmax(e$from, e$to)
+  k <- unique(paste0(a, "–", b))  # undirected
+  k <- sort(k)
+  list(n = length(k), s = paste(k, collapse = "; "))
+}
+
+rows <- list()
+for (cx in ctx) {
+  for (cm in cx$comms) {
+    genes <- results_with_epi_modules %>% dplyr::filter(network == cx$net, community == cm) %>% pull(gene) %>% unique()
+    ppi <- induced_subgraph(cx$layers[[1]], V(cx$layers[[1]])$name %in% genes)
+    grn <- induced_subgraph(cx$layers[[2]], V(cx$layers[[2]])$name %in% genes)
+    p <- edge_str(ppi); r <- edge_str(grn)
+    rows[[length(rows) + 1]] <- tibble(network_context = cx$label, community = cm, community_size = length(genes),
+                                       PPI_edge_count = p$n, PPI_edges = p$s,
+                                       GRN_edge_count = r$n, GRN_edges = r$s)
+  }
+}
+out <- bind_rows(rows) %>% dplyr::arrange(network_context, community)
+
+# Excel cell limit: 32767 characters
+max(nchar(out$PPI_edges)); max(nchar(out$GRN_edges))
+
+dir.create("output/table", showWarnings = FALSE, recursive = TRUE)
+write_excel_csv(out, "output/table/community_edges_for_TableS3.csv")
+```

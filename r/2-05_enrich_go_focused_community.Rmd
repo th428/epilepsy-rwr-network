@@ -1,0 +1,156 @@
+---
+title: "MultiLayer"
+author: "Taikihara"
+date: "2024/8/29"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(dplyr)
+library(ggplot2)
+library(patchwork)
+library(clusterProfiler)
+library(org.Hs.eg.db)
+```
+
+```{r include=FALSE}
+load("data/epi_gene_Zhang2024.rda")            # Zhang2024_filtered
+load("data/results_with_epi_modules.rda")      # results_with_epi_modules
+load("data/sd_epilepsy_community_list.rda")    # sd_epilepsy_community_list
+```
+
+```{r}
+zhang_nonpotential_epilepsy_genes = unique(Zhang2024_filtered %>% dplyr::filter(class != "Potential epilepsy-associated genes") %>% pull(gene))
+
+# genes in epilepsy-enriched communities
+get_community_genes <- function(nw, communities) {
+  out <- lapply(communities, function(comm) {
+    results_with_epi_modules %>%
+      dplyr::filter(network == nw, community == comm) %>%
+      pull(gene) %>% unique()
+  })
+  names(out) <- communities
+  out
+}
+selected_nodes_ex_list <- get_community_genes("StringPPI-Ex.sharedGRN-union", sd_epilepsy_community_list$ex_nw)
+selected_nodes_in_list <- get_community_genes("StringPPI-In.sharedGRN-union", sd_epilepsy_community_list$in_nw)
+
+run_go <- function(genes) {
+  mapping <- bitr(genes, fromType = "SYMBOL", toType = "ENTREZID", OrgDb = org.Hs.eg.db)
+  ego <- enrichGO(gene = unique(mapping$ENTREZID),
+                  OrgDb = org.Hs.eg.db,
+                  keyType = "ENTREZID",
+                  ont = "ALL",
+                  pAdjustMethod = "BH",
+                  pvalueCutoff = 0.05,
+                  qvalueCutoff = 0.2,
+                  readable = TRUE)
+  df <- as.data.frame(ego)
+  parts <- strsplit(as.character(df$GeneRatio), "/")
+  df$GeneRatio_numeric <- vapply(parts, function(x) as.numeric(x[1]) / as.numeric(x[2]), FUN.VALUE = 1.0)
+  df
+}
+
+get_top <- function(df, onto, n = 10) {
+  df %>% dplyr::filter(ONTOLOGY == onto) %>% dplyr::arrange(p.adjust) %>% slice_head(n = n)
+}
+
+plot_dot6 <- function(df, net, onto) {
+  net_title <- if (net == "Ex") "PPI + Exc.Consensus GRN" else "PPI + Inh.Consensus GRN"
+  dot_col <- ifelse(net == "Ex", "#0072B2", "#E69F00")
+  ggplot(df, aes(x = GeneRatio_numeric, y = reorder(Description, GeneRatio_numeric),
+                 size = Count, color = -log10(p.adjust))) +
+    geom_point(alpha = 0.9) +
+    scale_size(range = c(2, 7), name = "Gene Count", guide = guide_legend(order = 1)) +
+    scale_color_gradient(low = "lightgray", high = dot_col, name = "-log10(adj.P)",
+                         guide = guide_colorbar(order = 2)) +
+    scale_y_discrete(labels = function(x) stringr::str_wrap(x, width = 45)) +
+    labs(y = "GO term", x = "Gene Ratio", title = paste0(net_title, " : ", onto)) +
+    theme_minimal(base_size = 15) +
+    theme(axis.text.y = element_text(size = 14))
+}
+```
+
+# Union of epilepsy-enriched communities (Supplementary Fig. S5a)
+```{r fig.width = 21, fig.height=15}
+go_ex_df <- run_go(unique(unlist(selected_nodes_ex_list)))
+go_in_df <- run_go(unique(unlist(selected_nodes_in_list)))
+
+go6_plot <- (plot_dot6(get_top(go_ex_df, "BP"), "Ex", "BP") | plot_dot6(get_top(go_in_df, "BP"), "In", "BP")) /
+  (plot_dot6(get_top(go_ex_df, "MF"), "Ex", "MF") | plot_dot6(get_top(go_in_df, "MF"), "In", "MF")) /
+  (plot_dot6(get_top(go_ex_df, "CC"), "Ex", "CC") | plot_dot6(get_top(go_in_df, "CC"), "In", "CC")) &
+  theme(legend.position = "right")
+
+go6_plot
+ggsave("output/fig/figS5a_go_union.png", go6_plot, width = 21, height = 15, dpi = 300, bg = "white")
+```
+
+# Without known epilepsy-associated genes (Fig. 2c, Supplementary Fig. S5b)
+```{r fig.width = 21, fig.height=10}
+go_ex_new_df <- run_go(setdiff(unique(unlist(selected_nodes_ex_list)), zhang_nonpotential_epilepsy_genes))
+go_in_new_df <- run_go(setdiff(unique(unlist(selected_nodes_in_list)), zhang_nonpotential_epilepsy_genes))
+
+bp_mf_plot <- (plot_dot6(get_top(go_ex_new_df, "BP"), "Ex", "BP") | plot_dot6(get_top(go_in_new_df, "BP"), "In", "BP")) /
+  (plot_dot6(get_top(go_ex_new_df, "MF"), "Ex", "MF") | plot_dot6(get_top(go_in_new_df, "MF"), "In", "MF")) &
+  theme(legend.position = "right")
+
+bp_mf_plot
+ggsave("output/fig/figS5b_go_woknownepi_bp_mf.png", bp_mf_plot, width = 21, height = 10, dpi = 300, bg = "white")
+```
+
+```{r fig.width = 10, fig.height=8}
+top_ex_cc <- get_top(go_ex_new_df, "CC")
+top_in_cc <- get_top(go_in_new_df, "CC")
+
+# shared size/color scales for the two panels
+cc_counts <- c(top_ex_cc$Count, top_in_cc$Count)
+cc_colors <- c(-log10(top_ex_cc$p.adjust), -log10(top_in_cc$p.adjust))
+
+plot_dot_cc <- function(df, net) {
+  net_title <- if (net == "Ex") "PPI + Exc.Consensus GRN" else "PPI + Inh.Consensus GRN"
+  dot_col <- ifelse(net == "Ex", "#0072B2", "#E69F00")
+  ggplot(df, aes(x = GeneRatio_numeric, y = reorder(Description, GeneRatio_numeric),
+                 size = Count, color = -log10(p.adjust))) +
+    geom_point(alpha = 0.9) +
+    scale_size(range = c(1, 7), limits = range(cc_counts), breaks = pretty(range(cc_counts), n = 3),
+               name = "Gene Count", guide = guide_legend(order = 1)) +
+    scale_color_gradient(low = "lightgray", high = dot_col,
+                         limits = c(min(cc_colors) - 5, max(cc_colors)), oob = scales::squish,
+                         name = "-log10(adj.P)", guide = guide_colorbar(order = 2)) +
+    labs(y = "GO term", x = "Gene Ratio", title = net_title) +
+    theme_minimal(base_size = 15) +
+    theme(axis.text.y = element_text(size = 15))
+}
+
+cc_plot <- (plot_dot_cc(top_ex_cc, "Ex") | plot_dot_cc(top_in_cc, "In")) +
+  theme(legend.position = "right")
+
+cc_plot
+saveRDS(cc_plot, file = "output/fig/community_woknownepi_cc_dotplot.rds")
+```
+
+# Each epilepsy-enriched community (top 10 terms per ontology)
+```{r}
+go_results_list <- list()
+for (group_name in c("ex_commu", "in_commu")) {
+  community_genes <- if (group_name == "ex_commu") selected_nodes_ex_list else selected_nodes_in_list
+  all_results <- list()
+  for (comm in names(community_genes)) {
+    mapping <- bitr(community_genes[[comm]], fromType = "SYMBOL", toType = "ENTREZID", OrgDb = org.Hs.eg.db)
+    if (length(mapping$ENTREZID) == 0) next
+    ego_df <- run_go(community_genes[[comm]])
+    if (nrow(ego_df) == 0) next
+    for (ont in c("BP", "MF", "CC")) {
+      top10 <- get_top(ego_df, ont) %>% mutate(community = comm, Ontology = ont)
+      if (nrow(top10) > 0) all_results[[length(all_results) + 1]] <- top10
+    }
+  }
+  go_results_list[[group_name]] <- bind_rows(all_results) %>%
+    dplyr::select(community, Ontology, ID, Description, GeneRatio, BgRatio,
+                  pvalue, p.adjust, qvalue, geneID, Count, GeneRatio_numeric)
+  rownames(go_results_list[[group_name]]) <- NULL
+}
+
+save(go_results_list, file = "data/go_top10_epi_community.rda")
+```

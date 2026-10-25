@@ -1,0 +1,63 @@
+---
+title: "MultiLayer"
+author: "Taikihara"
+date: "2024/8/29"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(dplyr)
+library(stringr)
+library(ggplot2)
+library(e1071)
+```
+
+# Leiden results (python/2-02_CommunityDetection.ipynb)
+```{r}
+res_dir <- "data/unionnw_community_detection/CPMVertexPartition"
+csv_files <- list.files(res_dir, pattern = "*].csv", full.names = TRUE)
+
+community_detection_res <- bind_rows(lapply(csv_files, function(csv_file) {
+  data <- read.csv(csv_file)
+  data$network <- strsplit(basename(csv_file), "_")[[1]][1]
+  file_info <- str_match(basename(csv_file), "communities_res([0-9.eE+-]+)_weights\\[(.+)\\]\\.csv")
+  data$resolution <- as.numeric(file_info[2])
+  data$weights <- file_info[3]
+  data
+}))
+
+save(community_detection_res, file = "data/StringPPI_sharedGRN_union_nw_LeidenResult_df.rda")
+```
+
+# Resolution selection (modularity and skewness of community size)
+```{r fig.width = 20, fig.height=8}
+community_stats <- community_detection_res %>%
+  dplyr::select(-node) %>%
+  distinct() %>%
+  group_by(network, resolution, weights) %>%
+  summarise(
+    modularity = unique(modularity),
+    skewness = {
+      cs <- community_size[community_size > 1]
+      ifelse(length(cs) > 2, e1071::skewness(cs, na.rm = TRUE), NA)
+    },
+    .groups = "drop"
+  )
+
+ggplot(community_stats, aes(x = as.factor(resolution), y = modularity, group = weights)) +
+  geom_line(size = 1) +
+  geom_point(size = 3) +
+  facet_wrap(~ network, scales = "free_y", ncol = 1) +
+  labs(title = "Resolution vs Modularity", x = "Resolution", y = "Modularity") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+ggplot(community_stats, aes(x = as.factor(resolution), y = skewness, group = weights)) +
+  geom_line(size = 1) +
+  geom_point(size = 3) +
+  facet_wrap(~ network, scales = "free_y", ncol = 1) +
+  labs(title = "Resolution vs Community Size Skewness", x = "Resolution", y = "Community Size Skewness") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```

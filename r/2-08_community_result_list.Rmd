@@ -1,0 +1,107 @@
+---
+title: "MultiLayer"
+author: "Taikihara"
+date: "2024/8/29"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(dplyr)
+library(tidyr)
+```
+
+```{r include=FALSE}
+load("data/focused_community_gene_df.rda")   # focused_community_gene_df
+load("data/go_top10_epi_community.rda")      # go_results_list
+```
+
+# Epilepsy-enriched communities (Supplementary Tables S3-S6)
+```{r}
+df <- focused_community_gene_df %>%
+  dplyr::filter(focused_community %in% c("ex_nw", "in_nw")) %>%
+  mutate(
+    epilepsy_gene_type = factor(epilepsy_gene_type, levels = c(
+      "Epilepsy genes", "Neurodevelopment-associated epilepsy genes", "Epilepsy-related genes",
+      "Potential epilepsy-associated genes", "Other")),
+    network_context = case_when(focused_community == "ex_nw" ~ "PPI + Exc.Consensus GRN",
+                                focused_community == "in_nw" ~ "PPI + Inh.Consensus GRN"),
+    gene_geneid = paste0(gene, " (", gene_id, ")")
+  )
+
+agg_info <- df %>%
+  group_by(network_context, community) %>%
+  summarise(
+    community_size = n(),
+    epilepsy_gene_count = sum(epilepsy_gene_type %in% c("Epilepsy genes", "Epilepsy-related genes", "Neurodevelopment-associated epilepsy genes")),
+    .groups = "drop"
+  )
+
+epitype_genes <- df %>%
+  group_by(network_context, community, epilepsy_gene_type) %>%
+  summarise(epitype_gene = paste(gene_geneid, collapse = ","), .groups = "drop") %>%
+  pivot_wider(names_from = epilepsy_gene_type, values_from = epitype_gene)
+
+other_cols <- df %>%
+  group_by(network_context, community) %>%
+  summarise(
+    # pLI/pRec lists: screening candidates only (Potential or Other, excluding seed genes)
+    pLI_0.9 = paste(gene_geneid[epilepsy_gene_type %in% c("Potential epilepsy-associated genes", "Other") & !(seed %in% TRUE) & lof.pLI >= 0.9 & !is.na(lof.pLI)], collapse = ","),
+    pRec_0.9 = paste(gene_geneid[epilepsy_gene_type %in% c("Potential epilepsy-associated genes", "Other") & !(seed %in% TRUE) & lof.pRec >= 0.9 & !is.na(lof.pRec)], collapse = ","),
+    # seed is computed last so that the logical seed column is still available above
+    seed = if (any(seed, na.rm = TRUE)) paste(gene_geneid[seed %in% TRUE], collapse = ",") else "",
+    .groups = "drop"
+  )
+
+final <- agg_info %>%
+  left_join(epitype_genes, by = c("network_context", "community")) %>%
+  left_join(other_cols, by = c("network_context", "community")) %>%
+  mutate(community = as.character(community))
+```
+
+```{r}
+# top 5 GO terms per ontology
+concat_go <- function(df) {
+  if (nrow(df) == 0) return("")
+  paste0(df$Description, " (", df$ID, ") [GeneRatio=", df$GeneRatio,
+         "; p.adjust=", signif(df$p.adjust, 3), "]", collapse = "; ")
+}
+
+make_go_table <- function(go_df, topn = 5) {
+  go_df %>%
+    group_by(community, Ontology) %>%
+    dplyr::arrange(p.adjust, .by_group = TRUE) %>%
+    slice_head(n = topn) %>%
+    summarise(go_summary = concat_go(pick(everything())), .groups = "drop") %>%
+    mutate(community = as.character(community)) %>%
+    pivot_wider(names_from = Ontology, values_from = go_summary, names_prefix = "GO_")
+}
+
+final_with_go <- bind_rows(
+  final %>% dplyr::filter(network_context == "PPI + Exc.Consensus GRN") %>% left_join(make_go_table(go_results_list$ex_commu), by = "community"),
+  final %>% dplyr::filter(network_context == "PPI + Inh.Consensus GRN") %>% left_join(make_go_table(go_results_list$in_commu), by = "community")
+)
+
+epilepsy_enriched_community_table <- final_with_go %>%
+  dplyr::rename(
+    `Other (Potential epilepsy-associated genes)` = `Potential epilepsy-associated genes`,
+    seed_genes = seed,
+    pLI_over_0.9_genes = pLI_0.9,
+    pRec_over_0.9_genes = pRec_0.9
+  ) %>%
+  dplyr::select(
+    network_context, community, community_size, epilepsy_gene_count,
+    `Epilepsy genes`,
+    `Neurodevelopment-associated epilepsy genes`,
+    `Epilepsy-related genes`,
+    `Other (Potential epilepsy-associated genes)`,
+    Other,
+    GO_BP, GO_MF, GO_CC,
+    seed_genes, pLI_over_0.9_genes, pRec_over_0.9_genes
+  )
+
+dir.create("output/table", showWarnings = FALSE)
+write.csv(epilepsy_enriched_community_table,
+          file = "output/table/epilepsy_enriched_community_table.csv",
+          row.names = FALSE, fileEncoding = "UTF-8")
+```

@@ -1,0 +1,55 @@
+---
+title: "epi_nw_rwr"
+author: "Taikihara"
+date: "2024/8/7"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(dplyr)
+```
+
+```{r include=FALSE}
+load("data/protein_coding_gene_ensembl.rda")
+load("data/epi25_wes_epi.rda")  # epi25_EPI
+```
+
+# Seed lists from Epi25 WES (protein-coding genes)
+```{r}
+create_seed_list <- function(log_pval, gene_list) {
+  Seeds <- log_pval
+  names(Seeds) <- gene_list
+  Seeds[!is.na(Seeds)]
+}
+
+epi25_EPI_proteincoding <- epi25_EPI %>%
+  dplyr::filter(gene_name %in% protein_coding_gene_ensembl)
+
+epi_seed_list <- list(
+  WES_damaging_missense_logP = create_seed_list(epi25_EPI_proteincoding$log_damaging_missense_pval, epi25_EPI_proteincoding$gene_name),
+  WES_ptv_logP = create_seed_list(epi25_EPI_proteincoding$log_ptv_pval, epi25_EPI_proteincoding$gene_name)
+)
+
+save(epi_seed_list, file = "data/epi_cohort_seed_list.rda")
+```
+
+# Binary seeds by p-value cutoff
+P < 0.01 is used as seeds. Cutoff 1 (all genes) is used as the pool for random seeds.
+```{r}
+cutoffs <- c(0.01, 1)
+
+co_epi_seed_lists <- list()
+for (cutoff in cutoffs) {
+  for (cohort_name in names(epi_seed_list)) {
+    vals <- epi_seed_list[[cohort_name]]
+    filtered <- vals[vals > -log10(cutoff)]
+    filtered[] <- 1
+    co_epi_seed_lists[[paste0("Seed_", cutoff, "_", cohort_name)]] <- filtered
+  }
+}
+
+sapply(co_epi_seed_lists, length)
+
+save(co_epi_seed_lists, file = "data/epi_cohort_cutoff_seed_list.rda")
+```

@@ -1,0 +1,114 @@
+---
+title: "MultiLayer"
+author: "Taikihara"
+date: "2024/8/29"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(dplyr)
+library(igraph)
+library(RandomWalkRestartMH)
+library(rlang)
+library(foreach)
+library(doParallel)
+
+```
+
+```{r include=FALSE}
+rwr_function_file <- normalizePath("script/r/function/modified_RandomWalkRestartMH_function.R")
+source(rwr_function_file)
+
+load("data/network_graph_monolayer_list.rda")     # nw_g_mono_list
+load("data/ex_network_graph_dilayer_list.rda")    # ex_nw_g_di_list
+load("data/in_network_graph_dilayer_list.rda")    # in_nw_g_di_list
+load("data/epi_cohort_cutoff_seed_list.rda")      # co_epi_seed_lists
+```
+
+```{r}
+nw_list <- list("StringPPI" = list(nw_g_mono_list[["StringPPI"]]),
+                "StringPPI-Ex.sharedGRN" = ex_nw_g_di_list[["StringPPI-Ex.sharedGRN"]],
+                "StringPPI-In.sharedGRN" = in_nw_g_di_list[["StringPPI-In.sharedGRN"]])
+```
+
+```{r}
+run_random_walk_restart <- function(network_graph_list, seed_list, output_path) {
+  num_cores <- detectCores() - 1
+  cl <- makeCluster(num_cores)
+  registerDoParallel(cl)
+  clusterExport(cl, varlist = c("create.multiplex.modified", "Random.Walk.Restart.Multiplex.modified"))
+
+  if (!dir.exists(output_path)) dir.create(output_path, recursive = TRUE)
+
+  results_list <- foreach(network_name = names(network_graph_list),
+                          .packages = c("RandomWalkRestartMH", "igraph", "dplyr", "rlang"),
+                          .export = c("seed_list", "rwr_function_file"),
+                          .combine = 'c') %dopar% {
+    source(rwr_function_file)
+
+    network_set <- network_graph_list[[network_name]]
+    output_file <- file.path(output_path, paste0("results_", network_name, ".rds"))
+    if (file.exists(output_file)) {
+      cat("Skipping:", output_file, "(already exists)\n")
+      return(NULL)
+    }
+
+    if (length(network_set) == 1) {
+      # monolayer (PPI only)
+      g <- network_set[[1]]
+      g <- delete_vertices(g, V(g)[degree(g) == 0])
+      MultiplexObject <- create.multiplex.modified(list(nw = g))
+    } else {
+      # PPI + GRN
+      MultiplexObject <- create.multiplex.modified(list(nw1 = network_set[[1]], nw2 = network_set[[2]]), include_self_loops = FALSE)
+    }
+    AdjMatrix <- RandomWalkRestartMH::compute.adjacency.matrix(MultiplexObject)
+    AdjMatrixNorm <- RandomWalkRestartMH::normalize.multiplex.adjacency(AdjMatrix)
+
+    network_results_list <- list()
+    for (seed_name in names(seed_list)) {
+      seeds <- seed_list[[seed_name]]
+      filtered_seeds <- seeds[names(seeds) %in% MultiplexObject$Pool_of_Nodes]
+
+      RWR_Results <- Random.Walk.Restart.Multiplex.modified(
+        AdjMatrixNorm,
+        MultiplexObject,
+        filtered_seeds,
+        r = 0.3,
+        tau = rep(1, length(network_set)),
+        MeanType = "Geometric",
+        DispResults = "Alphabetic"
+      )
+      network_results_list[[paste(network_name, seed_name, sep = "__")]] <- RWR_Results
+    }
+
+    saveRDS(network_results_list, file = output_file)
+    return(network_results_list)
+  }
+
+  stopCluster(cl)
+  return(results_list)
+}
+```
+
+# Observed seeds (P < 0.01) and 1,000 random seed sets
+Random seeds are sampled from all genes in the burden results (Seed_1), with the same size as the observed seed set.
+```{r}
+set.seed(123)
+for (seed in c("Seed_0.01_WES_damaging_missense_logP", "Seed_0.01_WES_ptv_logP")) {
+  output_path <- paste0("data/cutoff001_randomseed/cutoff001_randomseed_", seed, "_res")
+
+  original_list <- co_epi_seed_lists[[seed]]
+  source_list <- co_epi_seed_lists[[sub("Seed_0.01", "Seed_1", seed)]]
+
+  shuffled_lists <- list(original_list)
+  names(shuffled_lists) <- seed
+  for (i in 1:1000) {
+    sampled_genes <- sample(names(source_list), size = length(original_list))
+    shuffled_lists[[paste0("shuffled_", i)]] <- setNames(source_list[sampled_genes], sampled_genes)
+  }
+
+  run_random_walk_restart(nw_list, shuffled_lists, output_path)
+}
+```

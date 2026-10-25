@@ -1,0 +1,47 @@
+---
+title: "epi_nw_rwr"
+author: "Taikihara"
+date: "2025/2/1"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(dplyr)
+library(rtracklayer)
+```
+
+# Ensembl Homo_sapiens.GRCh38.113.gtf
+## All genes
+```{r}
+all_gene_ensembl_df <- import("data/original_data/Homo_sapiens.GRCh38.113.gtf", format = "gtf") %>%
+  as.data.frame(row.names = NULL) %>%
+  dplyr::filter(type == "gene") %>%
+  dplyr::select(gene_name, gene_id) %>%
+  distinct()
+
+all_gene_ensembl <- all_gene_ensembl_df$gene_name
+names(all_gene_ensembl) <- all_gene_ensembl_df$gene_id
+
+# use gene_id when gene_name is missing
+all_gene_ensembl[is.na(all_gene_ensembl)] <- names(all_gene_ensembl)[is.na(all_gene_ensembl)]
+
+save(all_gene_ensembl, file = "data/all_genes_ensembl.rda")
+```
+
+## Protein-coding genes
+```{r}
+protein_coding_gene_ensembl_df <- import("data/original_data/Homo_sapiens.GRCh38.113.gtf", format = "gtf") %>%
+  as.data.frame(row.names = NULL) %>%
+  dplyr::filter(type == "gene", gene_biotype == "protein_coding") %>%
+  dplyr::select(gene_name, gene_id) %>%
+  distinct()
+
+protein_coding_gene_ensembl <- protein_coding_gene_ensembl_df$gene_name
+names(protein_coding_gene_ensembl) <- protein_coding_gene_ensembl_df$gene_id
+
+# use gene_id when gene_name is missing
+protein_coding_gene_ensembl[is.na(protein_coding_gene_ensembl)] <- names(protein_coding_gene_ensembl)[is.na(protein_coding_gene_ensembl)]
+
+save(protein_coding_gene_ensembl, file = "data/protein_coding_gene_ensembl.rda")
+```

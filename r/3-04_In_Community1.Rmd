@@ -1,0 +1,167 @@
+---
+title: "MultiLayer"
+author: "Taikihara"
+date: "2024/8/29"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(dplyr)
+library(readr)
+library(igraph)
+library(tidygraph)
+library(ggraph)
+library(ggplot2)
+library(clusterProfiler)
+library(org.Hs.eg.db)
+```
+
+```{r include=FALSE}
+load("data/epi_gene_Zhang2024.rda")              # Zhang2024_filtered
+load("data/in_network_graph_dilayer_list.rda")   # in_nw_g_di_list
+load("data/focused_community_gene_df.rda")       # focused_community_gene_df
+```
+
+```{r}
+zhang_epilepsy_genes = unique(Zhang2024_filtered %>% dplyr::filter(class == "Epilepsy genes") %>% pull(gene))
+zhang_neurodevelopment_genes = unique(Zhang2024_filtered %>% dplyr::filter(class == "Neurodevelopment-associated epilepsy genes") %>% pull(gene))
+zhang_epilepsy_related_genes = unique(Zhang2024_filtered %>% dplyr::filter(class == "Epilepsy-related genes") %>% pull(gene))
+known_genes <- c(zhang_epilepsy_genes, zhang_neurodevelopment_genes, zhang_epilepsy_related_genes)
+
+inhibitory_network <- c("ChandelierGRN","Lamp5.Lhx6GRN","Lamp5GRN","Pax6GRN","PvalbGRN","SncgGRN","SstGRN","VipGRN")
+
+genes_c1 <- focused_community_gene_df %>%
+  dplyr::filter(community == 1, network == "StringPPI-In.sharedGRN-union") %>%
+  pull(gene)
+genes_c1
+```
+
+# Community 1 network
+```{r}
+network1 <- in_nw_g_di_list[["StringPPI-In.sharedGRN"]][[1]]  # PPI
+network2 <- in_nw_g_di_list[["StringPPI-In.sharedGRN"]][[2]]  # GRN
+subgraph1 <- induced_subgraph(network1, V(network1)$name %in% genes_c1)
+subgraph2 <- induced_subgraph(network2, V(network2)$name %in% genes_c1)
+combined_graph <- subgraph1 %u% subgraph2
+
+edge_key <- function(g) {
+  e <- igraph::as_data_frame(g, what = "edges")
+  paste(pmin(e$from, e$to), pmax(e$from, e$to), sep = "_")
+}
+key_combined <- edge_key(combined_graph)
+E(combined_graph)$edge_color <- dplyr::case_when(
+  key_combined %in% edge_key(subgraph1) & key_combined %in% edge_key(subgraph2) ~ "both",
+  key_combined %in% edge_key(subgraph1) ~ "PPI",
+  key_combined %in% edge_key(subgraph2) ~ "GRN",
+  TRUE ~ "other"
+)
+
+g <- as_tbl_graph(combined_graph) %>%
+  activate(nodes) %>%
+  mutate(
+    plot_category = ifelse(name %in% known_genes, "Known", "Other"),
+    special_border = ifelse(name %in% c("ATP2B2"), "highlight", "none")
+  )
+
+# circle layout, labels pushed outward
+layout_data <- create_layout(g, layout = "circle")
+radius <- sqrt(layout_data$x^2 + layout_data$y^2)
+nudge <- 0.10
+layout_data$nudge_x <- (layout_data$x / radius) * nudge
+layout_data$nudge_y <- (layout_data$y / radius) * nudge
+
+saveRDS(g, "output/fig/In_com1_tbl_graph.rds")
+saveRDS(layout_data, "output/fig/In_com1_layout_data.rds")
+```
+
+# GO enrichment (top 3 terms per ontology)
+```{r}
+go_top3 <- function(genes) {
+  gene_df <- bitr(genes, fromType = "SYMBOL", toType = "ENTREZID", OrgDb = org.Hs.eg.db)
+  ego <- enrichGO(gene = gene_df$ENTREZID,
+                  OrgDb = org.Hs.eg.db,
+                  keyType = "ENTREZID",
+                  ont = "ALL",
+                  pAdjustMethod = "BH",
+                  pvalueCutoff = 0.05,
+                  qvalueCutoff = 0.2,
+                  readable = TRUE)
+  as.data.frame(ego) %>%
+    mutate(ONTOLOGY = factor(ONTOLOGY, levels = c("CC", "MF", "BP"))) %>%
+    group_by(ONTOLOGY) %>%
+    dplyr::arrange(p.adjust, .by_group = TRUE) %>%
+    slice_head(n = 3) %>%
+    ungroup() %>%
+    mutate(
+      GeneRatio = Count / as.numeric(sub("/.*", "", BgRatio)),
+      logp = -log10(p.adjust),
+      Term = paste0(stringr::str_trunc(Description, 44), " (", ONTOLOGY, ")")
+    ) %>%
+    dplyr::arrange(ONTOLOGY, GeneRatio) %>%
+    mutate(Term = factor(Term, levels = Term))
+}
+
+ego_top <- go_top3(genes_c1)
+ego_top
+saveRDS(ego_top, "output/fig/in_c1_go_dotplot_top3.rds")
+```
+
+# Neighborhood of selected genes
+```{r}
+# target gene and its direct neighbors; target placed at the bottom, outside the circle
+neighbor_network <- function(target_gene) {
+  focus_nodes <- c(target_gene, V(combined_graph)[neighbors(combined_graph, target_gene, mode = "all")]$name)
+  sub_g <- induced_subgraph(combined_graph, V(combined_graph)$name %in% focus_nodes)
+
+  g_n <- as_tbl_graph(sub_g) %>%
+    activate(nodes) %>%
+    mutate(plot_category = ifelse(name %in% known_genes, "Known", "Other"),
+           special_border = ifelse(name == target_gene, "highlight", "none"))
+
+  lay <- create_layout(g_n, layout = "circle")
+  idx <- which(lay$name == target_gene)
+  rotation <- -pi / 2 - atan2(lay$y[idx], lay$x[idx])
+  x_new <- lay$x * cos(rotation) - lay$y * sin(rotation)
+  y_new <- lay$x * sin(rotation) + lay$y * cos(rotation)
+  lay$x <- x_new
+  lay$y <- y_new
+
+  pop_distance <- 0.3
+  r <- sqrt(lay$x[idx]^2 + lay$y[idx]^2)
+  lay$x[idx] <- lay$x[idx] * (r + pop_distance) / r
+  lay$y[idx] <- lay$y[idx] * (r + pop_distance) / r
+
+  radius2 <- max(sqrt(lay$x^2 + lay$y^2))
+  lay$nudge_x <- (lay$x / radius2) * 0.15
+  lay$nudge_y <- (lay$y / radius2) * 0.15
+
+  list(graph = g_n, layout = lay, nodes = V(sub_g)$name)
+}
+
+# brainSCOPE GRNs (inhibitory neurons)
+inhibitory_grns_df <- bind_rows(
+  lapply(setNames(gsub("GRN", "_GRN", inhibitory_network), gsub("GRN", "_GRN", inhibitory_network)),
+         function(x) read_tsv(file.path("data/original_data/GRNs", paste0(x, ".txt")))),
+  .id = "type"
+)
+
+grn_connection <- function(target_gene, nodes) {
+  inhibitory_grns_df %>%
+    dplyr::filter(TF %in% nodes, TG %in% nodes) %>%
+    dplyr::filter(TF == target_gene | TG == target_gene)
+}
+```
+
+## ATP2B2 (Fig. 3)
+```{r}
+nb_ATP2B2 <- neighbor_network("ATP2B2")
+saveRDS(nb_ATP2B2$graph, "output/fig/ATP2B2_neighbor_tbl_graph.rds")
+saveRDS(nb_ATP2B2$layout, "output/fig/ATP2B2_neighbor_layout_data.rds")
+
+# Supplementary Table S10
+ATP2B2_GRN_connection <- grn_connection("ATP2B2", nb_ATP2B2$nodes)
+ATP2B2_GRN_connection
+dir.create("output/table", showWarnings = FALSE)
+write.csv(ATP2B2_GRN_connection, file = "output/table/ATP2B2_GRN_connection.csv", row.names = FALSE, fileEncoding = "UTF-8")
+```

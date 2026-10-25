@@ -1,0 +1,81 @@
+---
+title: "MultiLayer"
+author: "Taikihara"
+date: "2024/8/29"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(dplyr)
+library(igraph)
+library(purrr)
+```
+
+```{r include=FALSE}
+load("data/in_network_graph_dilayer_list.rda")  # in_nw_g_di_list
+load("data/ex_network_graph_dilayer_list.rda")  # ex_nw_g_di_list
+```
+
+# Top-ranked genes (observed seeds)
+Thresholds follow the permutation results (Fig. 1e).
+```{r}
+true_rank_data <- list.files("data/co001_rs_ranked_chunks", full.names = TRUE, pattern = "\\.rds$") %>%
+  map(readRDS) %>%
+  bind_rows() %>%
+  dplyr::filter(shuffle == FALSE)
+
+max_rank_table <- true_rank_data %>%
+  group_by(network_name, variant) %>%
+  summarise(max_rank = max(rank), .groups = "drop") %>%
+  mutate(threshold_rank = case_when(variant == "damaging_missense" & network_name == "StringPPI-Ex.sharedGRN" ~ ceiling(max_rank * 0.05),
+                                    variant == "ptv" & network_name == "StringPPI-Ex.sharedGRN" ~ ceiling(max_rank * 0.10),
+                                    variant == "damaging_missense" & network_name == "StringPPI-In.sharedGRN" ~ ceiling(max_rank * 0),
+                                    variant == "ptv" & network_name == "StringPPI-In.sharedGRN" ~ ceiling(max_rank * 0.10)))
+
+top_datawoPPI <- true_rank_data %>%
+  left_join(max_rank_table, by = c("network_name", "variant")) %>%
+  dplyr::filter(rank <= threshold_rank, network_name != "StringPPI")
+
+top_datawoPPI %>%
+  group_by(network_name, variant) %>%
+  summarise(num_genes = n_distinct(gene), .groups = "drop")
+```
+
+# Subnetworks of the union of top genes (damaging missense + PTV)
+```{r}
+networks <- c("StringPPI-Ex.sharedGRN", "StringPPI-In.sharedGRN")
+network_lists <- list("StringPPI-Ex.sharedGRN" = ex_nw_g_di_list,
+                      "StringPPI-In.sharedGRN" = in_nw_g_di_list)
+
+union_networks <- map(networks, function(nw) {
+  genes <- top_datawoPPI %>% dplyr::filter(network_name == nw) %>% pull(gene) %>% unique()
+  graphs <- network_lists[[nw]][[nw]]
+  graphs <- lapply(graphs, function(g) induced_subgraph(g, vids = V(g)[name %in% genes]))
+
+  # same node set and order in both layers
+  all_nodes <- Reduce(union, lapply(graphs, function(g) V(g)$name))
+  lapply(graphs, function(g) {
+    missing_nodes <- setdiff(all_nodes, V(g)$name)
+    if (length(missing_nodes) > 0) g <- add_vertices(g, nv = length(missing_nodes), name = missing_nodes)
+    permute(g, order(match(all_nodes, V(g)$name)))
+  })
+})
+names(union_networks) <- paste0(networks, "-union")
+
+union_networks
+```
+
+```{r}
+save_dir <- "data/unionnw_community_detection/"
+if (!dir.exists(save_dir)) dir.create(save_dir, recursive = TRUE)
+
+# input for python/2-02_CommunityDetection.ipynb
+for (group_name in names(union_networks)) {
+  for (i in seq_along(union_networks[[group_name]])) {
+    write_graph(union_networks[[group_name]][[i]],
+                file.path(save_dir, paste0(group_name, "_graph", i, ".graphml")),
+                format = "graphml")
+  }
+}
+```

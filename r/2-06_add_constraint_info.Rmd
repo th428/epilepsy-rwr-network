@@ -1,0 +1,67 @@
+---
+title: "MultiLayer"
+author: "Taikihara"
+date: "2024/8/29"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(dplyr)
+library(purrr)
+```
+
+```{r include=FALSE}
+load("data/protein_coding_gene_ensembl.rda")
+load("data/epi_gene_Zhang2024.rda")            # Zhang2024_filtered
+load("data/epi_cohort_cutoff_seed_list.rda")   # co_epi_seed_lists
+load("data/results_with_epi_modules.rda")      # results_with_epi_modules
+load("data/sd_epilepsy_community_list.rda")    # sd_epilepsy_community_list
+```
+
+# Gene annotation for epilepsy-enriched communities
+```{r}
+zhang_epilepsy_genes = unique(Zhang2024_filtered %>% dplyr::filter(class == "Epilepsy genes") %>% pull(gene))
+zhang_neurodevelopment_genes = unique(Zhang2024_filtered %>% dplyr::filter(class == "Neurodevelopment-associated epilepsy genes") %>% pull(gene))
+zhang_epilepsy_related_genes = unique(Zhang2024_filtered %>% dplyr::filter(class == "Epilepsy-related genes") %>% pull(gene))
+zhang_potential_epilepsy_genes = unique(Zhang2024_filtered %>% dplyr::filter(class == "Potential epilepsy-associated genes") %>% pull(gene))
+
+seed_genes <- names(co_epi_seed_lists$Seed_0.01_WES_damaging_missense_logP)
+
+focused_community_gene_df <- results_with_epi_modules %>%
+  mutate(
+    focused_community = case_when(
+      network == "StringPPI-Ex.sharedGRN-union" & community %in% sd_epilepsy_community_list$ex_nw ~ "ex_nw",
+      network == "StringPPI-In.sharedGRN-union" & community %in% sd_epilepsy_community_list$in_nw ~ "in_nw"
+    ),
+    epilepsy_gene_type = case_when(
+      gene %in% zhang_epilepsy_genes ~ "Epilepsy genes",
+      gene %in% zhang_neurodevelopment_genes ~ "Neurodevelopment-associated epilepsy genes",
+      gene %in% zhang_epilepsy_related_genes ~ "Epilepsy-related genes",
+      gene %in% zhang_potential_epilepsy_genes ~ "Potential epilepsy-associated genes",
+      TRUE ~ "Other"
+    ),
+    seed = gene %in% seed_genes
+  )
+```
+
+# gnomAD v4.1 constraint (pLI, pRec)
+```{r}
+constraint_df <- read.delim("data/original_data/gnomad.v4.1.constraint_metrics.tsv")
+
+focused_community_gene_df <- split(focused_community_gene_df, focused_community_gene_df$network) %>%
+  map(function(df) {
+    df %>%
+      mutate(gene_id = names(protein_coding_gene_ensembl)[match(gene, protein_coding_gene_ensembl)]) %>%
+      left_join(constraint_df %>% dplyr::select(gene_id, num_coding_exons, cds_length, lof.pRec, lof.pLI, canonical, mane_select),
+                by = "gene_id") %>%
+      # one transcript per gene: MANE Select > canonical
+      group_by(gene) %>%
+      dplyr::arrange(dplyr::desc(mane_select == "true"), dplyr::desc(canonical == "true")) %>%
+      dplyr::slice(1) %>%
+      ungroup()
+  }) %>%
+  bind_rows()
+
+save(focused_community_gene_df, file = "data/focused_community_gene_df.rda")
+```

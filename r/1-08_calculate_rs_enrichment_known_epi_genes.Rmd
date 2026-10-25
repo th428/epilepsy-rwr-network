@@ -1,0 +1,199 @@
+---
+title: "MultiLayer"
+author: "Taikihara"
+date: "2024/8/29"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(dplyr)
+library(tidyr)
+library(igraph)
+library(tools)
+```
+
+```{r include=FALSE}
+load("data/epi_gene_Zhang2024.rda")                               # Zhang2024_filtered
+load("data/network_graph_monolayer_list.rda")                     # nw_g_mono_list
+load("data/rwrm_epinw_cutoff_001_randomseed_res_metadata.rda")    # df_rwrm_co001_rs_meta
+load("data/rwrm_epinw_cutoff_001_randomseed_res_data.rda")        # df_rwrm_co001_rs_data
+load("data/rwrm_epinw_cutoff_001_randomseed_res_seed.rda")        # df_rwrm_co001_rs_seed
+```
+
+```{r}
+zhang_epilepsy_genes = unique(Zhang2024_filtered %>% dplyr::filter(class == "Epilepsy genes") %>% pull(gene))
+zhang_neurodevelopment_genes = unique(Zhang2024_filtered %>% dplyr::filter(class == "Neurodevelopment-associated epilepsy genes") %>% pull(gene))
+zhang_epilepsy_related_genes = unique(Zhang2024_filtered %>% dplyr::filter(class == "Epilepsy-related genes") %>% pull(gene))
+zhang_nonpotential_epilepsy_genes = unique(Zhang2024_filtered %>% dplyr::filter(class != "Potential epilepsy-associated genes") %>% pull(gene))
+
+all_genes_in_StringPPI <- V(nw_g_mono_list[["StringPPI"]])$name %>% unique()
+
+all_networks_with_prefix <- c("StringPPI", "StringPPI-Ex.sharedGRN", "StringPPI-In.sharedGRN")
+
+add_category <- function(df) {
+  df %>%
+    mutate(category = case_when(
+      network_name == "StringPPI" ~ "StringPPI",
+      network_name == "StringPPI-In.sharedGRN" ~ "In.shared",
+      network_name == "StringPPI-Ex.sharedGRN" ~ "Ex.shared"
+    ))
+}
+```
+
+# Ranking within STRING PPI genes (seed genes of each run removed)
+```{r}
+save_dir <- "data/co001_rs_ranked_chunks"
+if (!dir.exists(save_dir)) dir.create(save_dir)
+
+meta_info <- df_rwrm_co001_rs_meta %>%
+  dplyr::select(data_col, seed_name, variant, network_name, seed_cutoff, seed_shuffle, shuffle, multiplex)
+
+for (seed in unique(meta_info$seed_name)) {
+  chunk_file <- file.path(save_dir, paste0(seed, ".rds"))
+  if (file.exists(chunk_file)) {
+    cat("Skip: ", chunk_file, "\n")
+    next
+  }
+
+  columns_in_seed <- meta_info %>% dplyr::filter(seed_name == seed) %>% pull(data_col)
+
+  tmp <- df_rwrm_co001_rs_data %>%
+    dplyr::select(gene, all_of(columns_in_seed)) %>%
+    pivot_longer(cols = -gene, names_to = "column", values_to = "score") %>%
+    drop_na() %>%
+    dplyr::filter(gene %in% all_genes_in_StringPPI) %>%
+    left_join(meta_info, by = c("column" = "data_col")) %>%
+    add_category() %>%
+    group_by(column, variant, seed_name, seed_shuffle) %>%
+    group_modify(~{
+      seed_to_remove <- df_rwrm_co001_rs_seed %>%
+        dplyr::select(all_of(paste0(.y$seed_name, "|", .y$seed_shuffle)), gene) %>%
+        drop_na() %>%
+        pull(gene)
+      .x %>%
+        dplyr::filter(!gene %in% seed_to_remove) %>%
+        mutate(rank = rank(-score, ties.method = "first"))
+    }) %>%
+    ungroup()
+
+  saveRDS(tmp, chunk_file)
+}
+```
+
+# Odds ratio (Fisher's exact test)
+```{r}
+calculate_odds_ratio <- function(data, all_genes, target_genes, class_label, range_label) {
+  top_target_count <- sum(data$gene %in% target_genes)
+  top_non_target_count <- nrow(data) - top_target_count
+
+  total_target_count <- sum(all_genes %in% target_genes)
+  total_non_target_count <- length(all_genes) - total_target_count
+
+  contingency_table <- matrix(c(top_target_count, top_non_target_count,
+                                total_target_count - top_target_count,
+                                total_non_target_count - top_non_target_count),
+                              nrow = 2)
+  or_result <- fisher.test(contingency_table)
+
+  data.frame(
+    column = unique(data$column),
+    class_label = class_label,
+    range_label = range_label,
+    odds_ratio = or_result$estimate,
+    conf_low = or_result$conf.int[1],
+    conf_high = or_result$conf.int[2],
+    p_value = or_result$p.value
+  )
+}
+
+calc_all_classes <- function(data, range_label) {
+  bind_rows(
+    calculate_odds_ratio(data, all_genes_in_StringPPI, zhang_epilepsy_genes, "Epilepsy genes", range_label),
+    calculate_odds_ratio(data, all_genes_in_StringPPI, zhang_neurodevelopment_genes, "Neurodevelopment-associated epilepsy genes", range_label),
+    calculate_odds_ratio(data, all_genes_in_StringPPI, zhang_epilepsy_related_genes, "Epilepsy-related genes", range_label),
+    calculate_odds_ratio(data, all_genes_in_StringPPI, zhang_nonpotential_epilepsy_genes, "NonPotential-Epilepsy genes", range_label)
+  )
+}
+
+rank_files <- list.files("data/co001_rs_ranked_chunks", full.names = TRUE, pattern = "\\.rds$")
+```
+
+## 5% intervals (0-25%)
+```{r}
+int_steps <- seq(0, 25, by = 5)
+range_pairs <- data.frame(from = head(int_steps, -1) + 1, to = tail(int_steps, -1))
+interval_labels <- paste0(range_pairs$from - 1, "-", range_pairs$to, "%")
+
+int_save_dir <- "data/co001_rs_odds_ratio_per_seed"
+if (!dir.exists(int_save_dir)) dir.create(int_save_dir)
+
+for (seed_file in rank_files) {
+  outfn <- file.path(int_save_dir, paste0(file_path_sans_ext(basename(seed_file)), "_interval_or.rds"))
+  if (file.exists(outfn)) next
+
+  seed_or_res <- list()
+  for (data in readRDS(seed_file) %>% group_by(column) %>% group_split()) {
+    total_genes <- nrow(data)
+    for (i in 1:nrow(range_pairs)) {
+      idx_from <- min(ceiling(total_genes * (range_pairs$from[i] - 1) / 100) + 1, total_genes)
+      idx_to   <- min(ceiling(total_genes * range_pairs$to[i] / 100), total_genes)
+      seed_or_res[[length(seed_or_res) + 1]] <- calc_all_classes(data %>% dplyr::filter(rank %in% idx_from:idx_to), interval_labels[i])
+    }
+  }
+  saveRDS(bind_rows(seed_or_res), outfn)
+}
+
+co001_rs_interval_or_res <- list.files(int_save_dir, full.names = TRUE, pattern = "\\.rds$") %>%
+  lapply(readRDS) %>%
+  bind_rows() %>%
+  mutate(range_label = factor(range_label, levels = interval_labels)) %>%
+  left_join(df_rwrm_co001_rs_meta %>% dplyr::select(data_col, variant, network_name, seed_cutoff, seed_shuffle, shuffle, multiplex),
+            by = c("column" = "data_col")) %>%
+  add_category() %>%
+  group_by(class_label, range_label) %>%
+  mutate(p_value_adj = p.adjust(p_value, method = "BH")) %>%
+  ungroup()
+
+co001_rs_interval_or_res$category <- factor(co001_rs_interval_or_res$category, levels = c("StringPPI", "Ex.shared", "In.shared"))
+co001_rs_interval_or_res$network_name <- factor(co001_rs_interval_or_res$network_name, levels = rev(all_networks_with_prefix))
+
+save(co001_rs_interval_or_res, file = "data/rwrm_epinw_cutoff_randomseed_cutoff001_rs_interval_or_res.rda")
+```
+
+## Cumulative (top 1-25%)
+```{r}
+n_cut <- 25
+cum_save_dir <- "data/co001_rs_cum_odds_ratio_chunks"
+if (!dir.exists(cum_save_dir)) dir.create(cum_save_dir)
+
+for (seed_file in rank_files) {
+  outfn <- file.path(cum_save_dir, paste0(file_path_sans_ext(basename(seed_file)), "_cum_or.rds"))
+  if (file.exists(outfn)) next
+
+  seed_results <- list()
+  for (data in readRDS(seed_file) %>% group_by(column) %>% group_split()) {
+    total_genes <- nrow(data)
+    for (k in 1:n_cut) {
+      seed_results[[length(seed_results) + 1]] <- calc_all_classes(data %>% dplyr::filter(rank %in% 1:ceiling(total_genes * k / 100)), paste0("0-", k, "%"))
+    }
+  }
+  saveRDS(bind_rows(seed_results), outfn)
+}
+
+co001_rs_cum_or_res <- list.files(cum_save_dir, full.names = TRUE, pattern = "_cum_or\\.rds$") %>%
+  lapply(readRDS) %>%
+  bind_rows() %>%
+  mutate(range_label = factor(range_label, levels = paste0("0-", 1:n_cut, "%"))) %>%
+  left_join(df_rwrm_co001_rs_meta %>% dplyr::select(data_col, variant, network_name), by = c("column" = "data_col")) %>%
+  add_category() %>%
+  separate(column, into = c("seed_name", "seed_shuffle"), sep = "\\|", remove = FALSE) %>%
+  mutate(seed_name = sub(".*__", "", seed_name),
+         seed_cutoff = as.numeric(sub("^Seed_([0-9.]+).*", "\\1", seed_name)),
+         shuffle = grepl("shuffle", seed_shuffle))
+
+co001_rs_cum_or_res$category <- factor(co001_rs_cum_or_res$category, levels = c("StringPPI", "Ex.shared", "In.shared"))
+co001_rs_cum_or_res$network_name <- factor(co001_rs_cum_or_res$network_name, levels = rev(all_networks_with_prefix))
+
+save(co001_rs_cum_or_res, file = "data/rwrm_epinw_cutoff_randomseed_co001_rs_cum_or_res.rda")
+```

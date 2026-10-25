@@ -1,0 +1,100 @@
+---
+title: "MultiLayer"
+author: "Taikihara"
+date: "2024/8/29"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(data.table)
+library(dplyr)
+library(tidyr)
+library(tools)
+library(stringr)
+```
+
+# Integrate RWR results (observed and random seeds)
+```{r}
+list_rds_data <- function(data_path, data_type) {
+  rds_files <- list.files(data_path, pattern = "\\.rds$", full.names = TRUE)
+  results_list <- list()
+  for (file in rds_files) {
+    data <- readRDS(file)
+    for (key in names(data)) {
+      key_parts <- strsplit(key, "__")[[1]]
+      results_list[[length(results_list) + 1]] <- list(
+        file_name = file_path_sans_ext(basename(file)),
+        network_name = key_parts[1],
+        seed_name = key_parts[2],
+        data = data[[key]][[data_type]],
+        folder_path = data_path
+      )
+    }
+  }
+  return(results_list)
+}
+
+# "<seed>|<seed or shuffled_i>"
+seed_label <- function(x) {
+  folder <- str_remove(str_remove(basename(x$folder_path), "^cutoff001_randomseed_"), "_res$")
+  paste(folder, x$seed_name, sep = "|")
+}
+
+folder_paths <- list.files("data/cutoff001_randomseed", full.names = TRUE)
+```
+
+## Scores
+```{r}
+rwrm_res <- list()
+for (folder in folder_paths) {
+  rwrm_res <- append(rwrm_res, list_rds_data(folder, "RWRM_Results"))
+}
+
+data_long <- rbindlist(lapply(rwrm_res, function(x) {
+  df <- x$data[, c("NodeNames", "Score")]
+  colnames(df) <- c("NodeNames", "score")
+  df$colname <- paste(x$network_name, seed_label(x), sep = "__")
+  df
+}))
+df_rwrm_co001_rs_data <- pivot_wider(data_long, names_from = colname, values_from = score) %>%
+  as.data.frame() %>%
+  dplyr::rename(gene = NodeNames)
+
+df_rwrm_co001_rs_meta <- rbindlist(lapply(rwrm_res, function(x) {
+  data.frame(file_name = x$file_name, network_name = x$network_name, data_col = seed_label(x))
+})) %>%
+  separate(data_col, into = c("seed_name", "seed_shuffle"), sep = "\\|", remove = FALSE) %>%
+  mutate(
+    data_col = paste(network_name, data_col, sep = "__"),
+    variant = case_when(
+      grepl("WES_damaging_missense_logP", seed_name) ~ "damaging_missense",
+      grepl("WES_ptv_logP", seed_name) ~ "ptv"
+    ),
+    seed_cutoff = as.numeric(sub("^Seed_([0-9.]+).*", "\\1", seed_name)),
+    shuffle = grepl("shuffle", seed_shuffle)
+  ) %>%
+  tidyr::separate(network_name, sep = "-", into = c("network1", "network2"), remove = FALSE, fill = "right") %>%
+  dplyr::mutate(multiplex = ifelse(grepl("-", network_name), "dilayer", "monolayer"))
+```
+
+## Seed genes
+```{r}
+rs_seed <- list()
+for (folder in folder_paths) {
+  rs_seed <- append(rs_seed, list_rds_data(folder, "Seed_Nodes"))
+}
+
+long_df <- bind_rows(lapply(rs_seed, function(x) {
+  data.frame(gene = names(x$data), value = as.numeric(x$data), colname = seed_label(x))
+}))
+
+df_rwrm_co001_rs_seed <- pivot_wider(long_df, names_from = colname, values_from = value) %>%
+  mutate(across(-gene, ~ ifelse(is.na(.), NA, 1)))
+```
+
+```{r}
+save(df_rwrm_co001_rs_meta, file = "data/rwrm_epinw_cutoff_001_randomseed_res_metadata.rda")
+save(df_rwrm_co001_rs_data, file = "data/rwrm_epinw_cutoff_001_randomseed_res_data.rda")
+save(df_rwrm_co001_rs_seed, file = "data/rwrm_epinw_cutoff_001_randomseed_res_seed.rda")
+```

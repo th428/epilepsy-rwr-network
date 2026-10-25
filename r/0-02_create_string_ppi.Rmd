@@ -1,0 +1,58 @@
+---
+title: "epi_nw_rwr"
+author: "Taikihara"
+date: "2025/2/1"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(dplyr)
+library(readr)
+```
+
+```{r include=FALSE}
+load("data/all_genes_ensembl.rda")
+```
+
+# STRING PPI (v12.0)
+## High-confidence edges (combined_score >= 700)
+```{r}
+string_ppi <- read_table("data/original_data/9606.protein.links.v12.0.txt") %>%
+  dplyr::filter(combined_score >= 700) %>%
+  rowwise() %>%
+  mutate(pair = list(sort(c(protein1, protein2)))) %>%
+  ungroup() %>%
+  mutate(protein1 = sapply(pair, `[`, 1),
+         protein2 = sapply(pair, `[`, 2)) %>%
+  dplyr::select(-pair) %>%
+  distinct(protein1, protein2, .keep_all = TRUE)
+```
+
+## Protein ID to gene symbol
+```{r}
+string_alias <- read_table("data/original_data/9606.protein.aliases.v12.0.txt") %>%
+  dplyr::rename("protein_id" = "#string_protein_id")
+
+proteinid_to_Ensembl_gene <- string_alias %>%
+  dplyr::filter(source == "Ensembl_gene") %>%
+  dplyr::mutate(symbol = ifelse(alias %in% names(all_gene_ensembl), all_gene_ensembl[alias], alias)) %>%
+  dplyr::select(symbol, protein_id)
+
+string_ppi_updated <- string_ppi %>%
+  left_join(proteinid_to_Ensembl_gene, by = c("protein1" = "protein_id")) %>%
+  dplyr::select(-protein1) %>%
+  dplyr::rename(protein1 = symbol) %>%
+  left_join(proteinid_to_Ensembl_gene, by = c("protein2" = "protein_id")) %>%
+  dplyr::select(-protein2) %>%
+  dplyr::rename(protein2 = symbol)
+```
+
+## Keep genes in Ensembl GRCh38.113
+```{r}
+string_ppi_updated <- string_ppi_updated %>%
+  dplyr::filter(protein1 %in% all_gene_ensembl) %>%
+  dplyr::filter(protein2 %in% all_gene_ensembl)
+
+save(string_ppi_updated, file = "data/string_all_gene_ppi_700_edge_pair.rda")
+```

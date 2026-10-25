@@ -1,0 +1,75 @@
+---
+title: "epi_nw_rwr"
+author: "Taikihara"
+date: "2024/8/7"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+library(dplyr)
+library(igraph)
+```
+
+```{r include=FALSE}
+load("data/protein_coding_gene_ensembl.rda")
+load("data/string_all_gene_ppi_700_edge_pair.rda")  # string_ppi_updated
+load("data/grns_nw_list.rda")                       # grns_list
+```
+
+# Networks of protein-coding genes
+## STRING PPI
+```{r}
+g_string_ppi <- string_ppi_updated %>%
+  dplyr::filter(protein1 %in% protein_coding_gene_ensembl) %>%
+  dplyr::filter(protein2 %in% protein_coding_gene_ensembl) %>%
+  dplyr::select(protein1, protein2) %>%
+  distinct() %>%
+  graph_from_data_frame(directed = FALSE)
+```
+
+## GRNs (undirected)
+```{r}
+nw_g_mono_list <- list(StringPPI = g_string_ppi)
+
+for (celltype in names(grns_list)) {
+  nw_g_mono_list[[paste0(celltype, "GRN")]] <- grns_list[[celltype]] %>%
+    dplyr::filter(TF %in% protein_coding_gene_ensembl) %>%
+    dplyr::filter(TG %in% protein_coding_gene_ensembl) %>%
+    dplyr::rename(protein1 = TF, protein2 = TG) %>%
+    dplyr::select(protein1, protein2) %>%
+    distinct() %>%
+    graph_from_data_frame(directed = FALSE)
+}
+
+# remove duplicated edges (A-B and B-A)
+remove_duplicate_edges <- function(graph) {
+  edges <- as.data.frame(get.edgelist(graph))
+  colnames(edges) <- c("from", "to")
+  edges <- edges %>%
+    rowwise() %>%
+    dplyr::mutate(pair = list(sort(c(from, to)))) %>%
+    ungroup() %>%
+    dplyr::mutate(from = sapply(pair, `[`, 1),
+                  to = sapply(pair, `[`, 2)) %>%
+    dplyr::select(-pair) %>%
+    distinct(from, to, .keep_all = TRUE)
+  graph_from_data_frame(edges, directed = FALSE)
+}
+
+for (graph_name in names(nw_g_mono_list)) {
+  nw_g_mono_list[[graph_name]] <- remove_duplicate_edges(nw_g_mono_list[[graph_name]])
+}
+
+save(nw_g_mono_list, file = "data/network_graph_monolayer_list.rda")
+```
+
+## Multiplex networks (PPI + each GRN)
+```{r}
+nw_g_di_list <- list()
+for (g_name in setdiff(names(nw_g_mono_list), "StringPPI")) {
+  nw_g_di_list[[paste0("StringPPI-", g_name)]] <- list(nw_g_mono_list[["StringPPI"]], nw_g_mono_list[[g_name]])
+}
+
+save(nw_g_di_list, file = "data/network_graph_dilayer_list.rda")
+```
