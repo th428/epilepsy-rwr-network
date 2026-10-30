@@ -12,6 +12,10 @@
 /python/*
 !/python/*.ipynb
 
+!/paper_partitions/
+/paper_partitions/*
+!/paper_partitions/*.csv
+
 # results
 *.rds
 *.rda

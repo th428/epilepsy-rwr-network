@@ -43,6 +43,8 @@ Scripts are run in file-name order (`r/0-01` ... `r/3-04`). `python/2-02_Communi
 | GO enrichment and community tables | `2-05` - `2-09` |
 | Community networks | `3-01` - `3-04` |
 
+Leiden community detection is stochastic, so `python/2-02` may give slightly different communities from those reported in the paper. The partitions used in the paper (PPI + Exc.Consensus GRN, resolution 0.155; PPI + Inh.Consensus GRN, resolution 0.205) are provided in `paper_partitions/`. To reproduce the paper's results from `r/2-04` onward, copy these two files into `data/unionnw_community_detection/CPMVertexPartition/` after running `python/2-02`, replacing the files of the same name.
+
 `r/function/modified_RandomWalkRestartMH_function.R` is a modified version of functions from RandomWalkRestartMH (Valdeolivas et al., 2019).
 
 ## Naming in the code
