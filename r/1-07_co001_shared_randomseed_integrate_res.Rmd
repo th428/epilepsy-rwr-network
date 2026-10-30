@@ -87,7 +87,9 @@ for (folder in folder_paths) {
 
 long_df <- bind_rows(lapply(rs_seed, function(x) {
   data.frame(gene = names(x$data), value = as.numeric(x$data), colname = seed_label(x))
-}))
+})) %>%
+  # the same seed set appears once per network; keep one row per gene and seed set
+  distinct(gene, colname, .keep_all = TRUE)
 
 df_rwrm_co001_rs_seed <- pivot_wider(long_df, names_from = colname, values_from = value) %>%
   mutate(across(-gene, ~ ifelse(is.na(.), NA, 1)))
