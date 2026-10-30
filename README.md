@@ -83,3 +83,5 @@ Figure panels are written to `output/fig/` (RDS or PNG) and tables to `output/ta
 R 4.x with dplyr, tidyr, readr, readxl, stringr, purrr, tibble, data.table, igraph, rtracklayer, RandomWalkRestartMH, foreach, doParallel, umap, MASS, e1071, ggplot2, ggpubr, ggridges, ggraph, tidygraph, patchwork, colorspace, ComplexUpset, clusterProfiler, org.Hs.eg.db.
 
 Python 3 with python-igraph, leidenalg, numpy, pandas.
+
+The results in the paper were obtained with R 4.5.1 (RandomWalkRestartMH 1.13.1, from which `r/function/modified_RandomWalkRestartMH_function.R` was derived; igraph 2.1.4; clusterProfiler 4.16.0; org.Hs.eg.db 3.21.0; umap 0.2.10.0) and Python 3.12.0 (leidenalg 0.10.2; igraph 0.11.9; pandas 2.3.3; numpy 2.3.3). Some packages that `rtracklayer` depends on need the system library `libxml2` (for example, `libxml2-dev` on Debian/Ubuntu).
