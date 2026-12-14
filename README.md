@@ -1,4 +1,4 @@
-# epilepsy-rwr
+# epilepsy-rwr-network
 
 Code for network propagation (random walk with restart) on PPI and brain cell type-specific GRNs to prioritize epilepsy candidate genes.
 
